@@ -1,0 +1,13 @@
+name: HA Samsung Print
+version: "0.1.0"
+slug: ha_samsung_print
+description: Driverless IPP print queue for a Samsung printer
+arch:
+  - aarch64
+init: true
+tmpfs: true
+supervisor_api_tcp: false
+options:
+  printer_uri: ""
+schema:
+  printer_uri: str

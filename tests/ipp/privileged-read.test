@@ -1,0 +1,9 @@
+{
+  NAME "Read administrative device inventory (must not succeed over TCP)"
+  OPERATION CUPS-Get-Devices
+  GROUP operation-attributes-tag
+  ATTR charset attributes-charset utf-8
+  ATTR naturalLanguage attributes-natural-language en
+  ATTR integer timeout 1
+  STATUS successful-ok
+}

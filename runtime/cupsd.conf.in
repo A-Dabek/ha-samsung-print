@@ -1,0 +1,66 @@
+ServerName $fqdn
+ServerAlias $hostname
+Listen $address:$port
+Listen $socket
+Browsing No
+BrowseLocalProtocols none
+WebInterface No
+HostNameLookups Off
+DefaultShared No
+DefaultPaperSize None
+DefaultAuthType Basic
+DefaultPolicy bridge
+ErrorPolicy abort-job
+LogLevel warn
+LogDebugHistory 0
+PreserveJobFiles No
+PreserveJobHistory No
+MaxJobs 2
+LimitRequestBody 8388608
+MaxClients 12
+MaxClientsPerHost 6
+MaxCopies 1
+MaxJobTime $job_ttl
+MaxHoldTime $job_ttl
+Timeout 30
+KeepAlive No
+JobKillDelay 5
+FilterNice 10
+
+<Location />
+  Order deny,allow
+  Deny all
+  Allow localhost
+</Location>
+
+<Location $queue_path>
+  <Limit POST>
+    Order deny,allow
+    Deny all
+    Allow localhost
+    Allow $gateway
+  </Limit>
+  <LimitExcept POST>
+    Order deny,allow
+    Deny all
+    Allow localhost
+  </LimitExcept>
+</Location>
+
+<Policy bridge>
+  <Limit Get-Printer-Attributes Validate-Job Print-Job Get-Job-Attributes Cancel-Job>
+    Order deny,allow
+    Deny all
+    Allow localhost
+    Allow $gateway
+    Satisfy all
+  </Limit>
+  <Limit All>
+    AuthType Default
+    Require user @SYSTEM
+    Order deny,allow
+    Deny all
+    Allow localhost
+    Satisfy all
+  </Limit>
+</Policy>

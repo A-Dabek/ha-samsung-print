@@ -1,0 +1,14 @@
+{
+  NAME "Explicitly submit one acceptance PDF"
+  OPERATION Print-Job
+  GROUP operation-attributes-tag
+  ATTR charset attributes-charset utf-8
+  ATTR naturalLanguage attributes-natural-language en
+  ATTR uri printer-uri $uri
+  ATTR name requesting-user-name acceptance
+  ATTR mimetype document-format application/pdf
+  FILE $filename
+  STATUS successful-ok
+  STATUS successful-ok-ignored-or-substituted-attributes
+  EXPECT job-id OF-TYPE integer
+}

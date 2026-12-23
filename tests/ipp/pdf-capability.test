@@ -1,0 +1,12 @@
+{
+  NAME "Shared queue advertises PDF"
+  OPERATION Get-Printer-Attributes
+  GROUP operation-attributes-tag
+  ATTR charset attributes-charset utf-8
+  ATTR naturalLanguage attributes-natural-language en
+  ATTR uri printer-uri $uri
+  ATTR keyword requested-attributes document-format-supported,printer-is-accepting-jobs
+  STATUS successful-ok
+  EXPECT document-format-supported OF-TYPE mimeMediaType WITH-VALUE application/pdf
+  EXPECT printer-is-accepting-jobs WITH-VALUE true
+}

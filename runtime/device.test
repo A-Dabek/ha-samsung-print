@@ -1,0 +1,12 @@
+{
+  NAME "Capabilities of the physical IPP printer"
+  OPERATION Get-Printer-Attributes
+  GROUP operation-attributes-tag
+  ATTR charset attributes-charset utf-8
+  ATTR naturalLanguage attributes-natural-language en
+  ATTR uri printer-uri $uri
+  ATTR keyword requested-attributes document-format-supported,urf-supported
+  STATUS successful-ok
+  EXPECT document-format-supported OF-TYPE mimeMediaType WITH-VALUE image/urf
+  EXPECT urf-supported OF-TYPE keyword
+}

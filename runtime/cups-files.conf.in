@@ -1,0 +1,14 @@
+SystemGroup root
+FileDevice No
+FatalErrors config permissions listen
+AccessLog /dev/null
+PageLog /dev/null
+ErrorLog stderr
+ServerBin /usr/lib/cups
+ServerRoot $root/etc
+CacheDir $root/cache
+RequestRoot $root/spool
+TempDir $root/spool/tmp
+StateDir $root/run
+ServerKeychain $root/tls
+CreateSelfSignedCerts No

@@ -27,4 +27,4 @@ IPP Print card → Home Assistant Core → CUPS queue (Samsung) → IPP printer
 
 Run `python3 -B -m unittest discover -s tests -v` and `sh -n runtime/ipp-once`. These checks do not start CUPS or send anything to a printer.
 
-[Configuration and troubleshooting (Polish)](DOCS.md) · [Acceptance tests and migration (Polish)](docs/testy.md)
+Before switching from an existing CUPS queue, test a multi-page PDF and an interrupted print on HAOS. If delivery is uncertain, check the printer before submitting the job again.

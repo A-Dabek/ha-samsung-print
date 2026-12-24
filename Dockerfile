@@ -17,17 +17,15 @@ RUN printf '%s\n' \
     && printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        cups-daemon cups-client cups-ipp-utils cups-filters ghostscript python3 python3-cups \
-    && test -x /usr/sbin/cupsd \
-    && test -x /usr/sbin/lpadmin \
-    && test -x /usr/sbin/cupsenable \
-    && test -x /usr/sbin/cupsaccept \
-    && test -x /usr/sbin/cupsfilter \
-    && test -x /usr/bin/ipptool \
-    && test -x /usr/lib/cups/backend/ipp \
-    && test -x /usr/lib/cups/filter/rastertopwg \
-    && test -x /usr/lib/cups/filter/pdftopdf \
-    && (test -x /usr/lib/cups/filter/gstoraster || test -x /usr/lib/cups/filter/pdftoraster) \
+        cups cups-ipp-utils python3 python3-cups \
+    && for executable in /usr/sbin/cupsd /usr/sbin/lpadmin /usr/sbin/cupsenable \
+        /usr/sbin/cupsaccept /usr/sbin/cupsfilter /usr/bin/ipptool \
+        /usr/lib/cups/backend/ipp /usr/lib/cups/filter/rastertopwg \
+        /usr/lib/cups/filter/pdftopdf; do \
+        test -x "$executable" || { printf 'Missing required executable: %s\n' "$executable" >&2; exit 1; }; \
+    done \
+    && { test -x /usr/lib/cups/filter/gstoraster || test -x /usr/lib/cups/filter/pdftoraster \
+        || { printf 'Missing PDF rasterizer: expected gstoraster or pdftoraster\n' >&2; exit 1; }; } \
     && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d
 
 COPY runtime/ /opt/ha-samsung-print/

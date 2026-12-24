@@ -1,6 +1,10 @@
 import importlib.util
+import asyncio
 from pathlib import Path
+import sys
+import types
 import unittest
+from unittest.mock import patch
 
 
 PATH = (
@@ -9,12 +13,13 @@ PATH = (
 )
 spec = importlib.util.spec_from_file_location("ipp_wire", PATH)
 ipp_wire = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ipp_wire)
+with patch.dict(sys.modules, {"ipp_wire": ipp_wire}):
+    spec.loader.exec_module(ipp_wire)
 
 
 class IppWireTests(unittest.TestCase):
     def test_print_header_is_single_pdf_print_job(self):
-        header = ipp_wire.build_print_job("ipp://addon.local.hass.io:631/printers/Samsung")
+        header = ipp_wire.build_print_job("ipp://addon.local.hass.io:631/printers/Samsung", "ha-samsung-token")
         self.assertEqual(header[:8], b"\x02\x00\x00\x02\x00\x00\x00\x01")
         self.assertIn(b"application/pdf", header)
         self.assertTrue(header.endswith(b"\x03"))
@@ -31,4 +36,446 @@ class IppWireTests(unittest.TestCase):
     def test_probe_is_read_only(self):
         probe = ipp_wire.build_printer_probe("ipp://queue")
         self.assertEqual(int.from_bytes(probe[2:4], "big"), 11)
-        self.assertIn(b"printer-state", probe)
+        self.assertIn(b"document-format-supported", probe)
+
+    def test_decode_job_attributes_and_reject_truncation(self):
+        response = (
+            b"\x02\x00\x00\x00\x00\x00\x00\x01\x02"
+            + ipp_wire._attr(0x21, b"job-id", (42).to_bytes(4, "big"))
+            + ipp_wire._attr(0x23, b"job-state", (5).to_bytes(4, "big"))
+            + b"\x03"
+        )
+        self.assertEqual(ipp_wire.decode_response(response).attributes()["job-id"], [42])
+        with self.assertRaises(ValueError):
+            ipp_wire.decode_response(response[:-1])
+
+
+def load_backend():
+    package_name = "test_ha_ipp_package"
+    root = PATH.parent
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(root)]
+    const = types.ModuleType(f"{package_name}.const")
+    const.DOMAIN = "ha_samsung_ipp_print"
+    const.CONF_HOST = "host"
+    const.MAX_PDF_BYTES = 7 * 1024 * 1024
+    const.normalize_host = lambda host: host
+
+    aiohttp = types.ModuleType("aiohttp")
+    aiohttp.ClientError = type("ClientError", (Exception,), {})
+    aiohttp.ClientTimeout = lambda **kwargs: kwargs
+    web = types.ModuleType("aiohttp.web")
+    web.json_response = lambda data, status=200: (status, data)
+    aiohttp.web = web
+
+    modules = {
+        package_name: package,
+        f"{package_name}.const": const,
+        f"{package_name}.ipp_wire": ipp_wire,
+        "aiohttp": aiohttp,
+        "aiohttp.web": web,
+    }
+    for name in (
+        "homeassistant",
+        "homeassistant.helpers",
+        "homeassistant.helpers.aiohttp_client",
+        "homeassistant.components",
+        "homeassistant.components.frontend",
+        "homeassistant.components.http",
+    ):
+        modules[name] = types.ModuleType(name)
+    modules["homeassistant.helpers.aiohttp_client"].async_get_clientsession = (
+        lambda hass: hass.session
+    )
+    modules["homeassistant.components.frontend"].add_extra_js_url = (
+        lambda hass, url: hass.urls.append(url)
+    )
+    http = modules["homeassistant.components.http"]
+    http.HomeAssistantView = type("HomeAssistantView", (), {})
+    http.StaticPathConfig = lambda *args: args
+
+    def require_admin(method):
+        async def wrapped(self, request, *args):
+            if not request.admin:
+                return (403, {})
+            return await method(self, request, *args)
+        return wrapped
+
+    http.require_admin = require_admin
+    with patch.dict(sys.modules, modules):
+        for name in ("transport", "__init__"):
+            fullname = package_name if name == "__init__" else f"{package_name}.{name}"
+            path = root / f"{name}.py"
+            module_spec = importlib.util.spec_from_file_location(fullname, path)
+            module = importlib.util.module_from_spec(module_spec)
+            sys.modules[fullname] = module
+            module_spec.loader.exec_module(module)
+            if name == "transport":
+                transport = module
+            else:
+                backend = module
+    return backend, transport
+
+
+backend, transport = load_backend()
+
+
+class FakePart:
+    name = "file"
+    filename = "document.pdf"
+
+    def __init__(self, data):
+        self.data = data
+
+    async def read_chunk(self, size):
+        chunk, self.data = self.data[:size], self.data[size:]
+        return chunk
+
+
+class FakeReader:
+    def __init__(self, data):
+        self.part = FakePart(data)
+
+    async def next(self):
+        part, self.part = self.part, None
+        return part
+
+
+class FakeRequest:
+    def __init__(self, runtime, data=b"%PDF-1.4", admin=True):
+        self.app = {"hass": types.SimpleNamespace(data={backend.DOMAIN: {"runtime": runtime}})}
+        self.data = data
+        self.admin = admin
+        self.headers = {}
+
+    async def multipart(self):
+        return FakeReader(self.data)
+
+
+class FakeClient:
+    def __init__(self):
+        self.submissions = []
+        self.state = "queued"
+        self.cancel_calls = []
+        self.status_error = None
+
+    async def submit(self, document, marker):
+        self.submissions.append((document, marker))
+        return 42, self.state
+
+    async def status(self, job_id, marker):
+        if self.status_error:
+            raise self.status_error
+        return self.state
+
+    async def cancel(self, job_id):
+        self.cancel_calls.append(job_id)
+        self.state = "canceled"
+
+
+class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = FakeClient()
+        self.runtime = backend.Runtime(self.client)
+
+    async def test_admin_submit_status_cancel(self):
+        request = FakeRequest(self.runtime)
+        status, accepted = await backend.PrintView().post(request)
+        self.assertEqual(status, 200)
+        token = accepted["job_token"]
+        self.assertEqual(len(token), 32)
+        self.assertEqual(accepted["state"], "queued")
+        self.assertEqual(self.client.submissions, [(b"%PDF-1.4", f"ha-samsung-{token}")])
+        request.headers[backend.TOKEN_HEADER] = token
+        self.assertEqual(await backend.JobView().get(request, "42"), (200, accepted))
+        self.assertEqual(await backend.CancelView().post(request, "42"), (200, {**accepted, "state": "canceled"}))
+        self.assertEqual((await backend.JobView().get(request, "43"))[0], 404)
+
+    async def test_auth_size_validation_and_busy(self):
+        self.assertEqual((await backend.PrintView().post(FakeRequest(self.runtime, admin=False)))[0], 403)
+        self.assertEqual((await backend.PrintView().post(FakeRequest(self.runtime, b"not a pdf")))[0], 400)
+        self.assertEqual((await backend.PrintView().post(FakeRequest(self.runtime, b"x" * (7 * 1024 * 1024 + 1))))[0], 413)
+        async with self.runtime.lock:
+            self.assertEqual((await backend.PrintView().post(FakeRequest(self.runtime)))[0], 409)
+        self.assertEqual(self.client.submissions, [])
+
+    async def test_uncertain_submission_is_not_replayed(self):
+        async def fail(document, marker):
+            self.client.submissions.append(document)
+            raise transport.SubmissionError("unknown", job_may_exist=True)
+        self.client.submit = fail
+        status, body = await backend.PrintView().post(FakeRequest(self.runtime))
+        self.assertEqual(status, 502)
+        self.assertTrue(body["job_may_exist"])
+        self.assertEqual(len(self.client.submissions), 1)
+
+    async def test_bounded_jobs(self):
+        for job_id in range(1, backend.MAX_JOBS + 2):
+            self.runtime.remember(job_id, backend.Job("a" * 32, "queued"))
+        self.assertEqual(len(self.runtime.jobs), backend.MAX_JOBS)
+        self.assertNotIn(1, self.runtime.jobs)
+
+    async def test_registration_uses_frontend_export(self):
+        class Http:
+            def __init__(self):
+                self.views = []
+                self.paths = []
+
+            async def async_register_static_paths(self, paths):
+                self.paths.extend(paths)
+
+            def register_view(self, view):
+                self.views.append(view)
+
+        hass = types.SimpleNamespace(data={}, urls=[], http=Http())
+        self.assertTrue(await backend.async_setup(hass, {}))
+        self.assertEqual(hass.urls, [backend.STATIC_URL])
+        self.assertEqual(hass.http.paths[0][0], backend.STATIC_URL)
+        self.assertEqual(len(hass.http.views), 3)
+
+    async def test_reused_id_rejects_stale_token_and_unload(self):
+        request = FakeRequest(self.runtime)
+        _, first = await backend.PrintView().post(request)
+        _, second = await backend.PrintView().post(request)
+        self.assertNotEqual(first["job_token"], second["job_token"])
+        request.headers[backend.TOKEN_HEADER] = first["job_token"]
+        self.assertEqual((await backend.CancelView().post(request, "42"))[0], 404)
+        self.assertEqual(self.client.cancel_calls, [])
+        request.headers[backend.TOKEN_HEADER] = second["job_token"]
+        request.app["hass"].data[backend.DOMAIN].pop("runtime")
+        self.assertEqual((await backend.JobView().get(request, "42"))[0], 404)
+        self.assertEqual((await backend.CancelView().post(request, "42"))[0], 404)
+        self.assertEqual(self.client.cancel_calls, [])
+
+    async def test_read_failure_and_history_loss_are_distinct(self):
+        request = FakeRequest(self.runtime)
+        _, accepted = await backend.PrintView().post(request)
+        request.headers[backend.TOKEN_HEADER] = accepted["job_token"]
+        self.client.status_error = transport.IppError("temporary")
+        self.assertEqual((await backend.JobView().get(request, "42"))[0], 502)
+        self.assertEqual(self.runtime.jobs[42].state, "queued")
+        self.assertEqual((await backend.CancelView().post(request, "42"))[0], 502)
+        self.assertEqual(self.client.cancel_calls, [])
+        self.client.status_error = transport.HistoryLost("gone")
+        self.assertEqual((await backend.JobView().get(request, "42"))[1]["state"], "unknown")
+        self.assertEqual((await backend.CancelView().post(request, "42"))[1]["state"], "unknown")
+        self.assertEqual(self.client.cancel_calls, [])
+
+    async def test_late_status_cannot_restore_replaced_binding(self):
+        request = FakeRequest(self.runtime)
+        _, accepted = await backend.PrintView().post(request)
+        request.headers[backend.TOKEN_HEADER] = accepted["job_token"]
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_status(job_id, marker):
+            started.set()
+            await release.wait()
+            return "printing"
+
+        self.client.status = slow_status
+        pending = asyncio.create_task(backend.JobView().get(request, "42"))
+        await started.wait()
+        self.runtime.remember(42, backend.Job("b" * 32, "queued"))
+        release.set()
+        self.assertEqual((await pending)[0], 404)
+        self.assertEqual(self.runtime.jobs[42].state, "queued")
+
+    async def test_terminal_job_is_not_canceled(self):
+        request = FakeRequest(self.runtime)
+        _, accepted = await backend.PrintView().post(request)
+        request.headers[backend.TOKEN_HEADER] = accepted["job_token"]
+        self.client.state = "completed"
+        self.assertEqual((await backend.CancelView().post(request, "42"))[1]["state"], "completed")
+        self.assertEqual(self.client.cancel_calls, [])
+
+    async def test_cancel_requires_confirmed_readback(self):
+        request = FakeRequest(self.runtime)
+        _, accepted = await backend.PrintView().post(request)
+        request.headers[backend.TOKEN_HEADER] = accepted["job_token"]
+
+        async def unconfirmed(job_id):
+            self.client.cancel_calls.append(job_id)
+
+        self.client.cancel = unconfirmed
+        self.assertEqual((await backend.CancelView().post(request, "42"))[0], 502)
+        self.assertEqual(self.runtime.jobs[42].state, "queued")
+        self.assertEqual(self.client.cancel_calls, [42])
+
+    async def test_unload_during_submit_is_ambiguous(self):
+        request = FakeRequest(self.runtime)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_submit(document, marker):
+            started.set()
+            await release.wait()
+            return 42, "queued"
+
+        self.client.submit = slow_submit
+        pending = asyncio.create_task(backend.PrintView().post(request))
+        await started.wait()
+        self.assertEqual((await backend.PrintView().post(request))[0], 409)
+        request.app["hass"].data[backend.DOMAIN].pop("runtime")
+        release.set()
+        status, body = await pending
+        self.assertEqual(status, 502)
+        self.assertTrue(body["job_may_exist"])
+        self.assertFalse(self.runtime.lock.locked())
+
+
+class FakeResponse:
+    def __init__(self, data, status=200):
+        self.data = data
+        self.status = status
+        self.content = self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    async def iter_chunked(self, size):
+        for offset in range(0, len(self.data), size):
+            yield self.data[offset : offset + size]
+
+
+class FakeSession:
+    def __init__(self, response):
+        self.response = response
+        self.requests = []
+
+    def post(self, url, **kwargs):
+        self.requests.append((url, kwargs))
+        return self.response
+
+
+def ipp_reply(status=0, job_id=42, state=3, marker="ha-samsung-token"):
+    return (
+        b"\x02\x00"
+        + status.to_bytes(2, "big")
+        + b"\x00\x00\x00\x01\x02"
+        + ipp_wire._attr(0x21, b"job-id", job_id.to_bytes(4, "big"))
+        + ipp_wire._attr(0x23, b"job-state", state.to_bytes(4, "big"))
+        + ipp_wire._attr(0x42, b"job-name", marker.encode())
+        + b"\x03"
+    )
+
+
+class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_single_submission_no_redirect(self):
+        session = FakeSession(FakeResponse(ipp_reply()))
+        client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+        self.assertEqual(await client.submit(b"%PDF-1.4", "ha-samsung-token"), (42, "queued"))
+        self.assertEqual(len(session.requests), 1)
+        url, request = session.requests[0]
+        self.assertEqual(url, "http://addon.local.hass.io:631/printers/Samsung")
+        self.assertFalse(request["allow_redirects"])
+        self.assertEqual(request["data"][2:4], b"\x00\x02")
+        self.assertTrue(request["data"].endswith(b"%PDF-1.4"))
+
+    async def test_ambiguous_and_rejected_submissions(self):
+        for response, ambiguous in (
+            (FakeResponse(b"", 302), True),
+            (FakeResponse(b"not ipp"), True),
+            (FakeResponse(ipp_reply(status=0x400)), False),
+            (FakeResponse(ipp_reply(status=0x500)), True),
+            (FakeResponse(b"x" * (transport.MAX_RESPONSE_BYTES + 1)), True),
+        ):
+            with self.subTest(ambiguous=ambiguous, size=len(response.data)):
+                session = FakeSession(response)
+                client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+                with self.assertRaises(transport.SubmissionError) as raised:
+                    await client.submit(b"%PDF-1.4", "ha-samsung-token")
+                self.assertEqual(raised.exception.job_may_exist, ambiguous)
+                self.assertEqual(len(session.requests), 1)
+
+    async def test_probe_status_cancel_and_status_mapping(self):
+        probe = b"\x02\x00\x00\x00\x00\x00\x00\x01\x04" + ipp_wire._attr(
+            0x49, b"document-format-supported", b"application/pdf"
+        ) + b"\x03"
+        session = FakeSession(FakeResponse(probe))
+        hass = types.SimpleNamespace(session=session)
+        await transport.verify_queue(hass, "addon.local.hass.io")
+        session.response = FakeResponse(ipp_reply(state=5))
+        client = transport.QueueClient(hass, "addon.local.hass.io")
+        self.assertEqual(await client.status(42, "ha-samsung-token"), "printing")
+        await client.cancel(42)
+        self.assertEqual([int.from_bytes(call[1]["data"][2:4], "big") for call in session.requests], [11, 9, 8])
+
+    async def test_missing_pdf_and_invalid_probe(self):
+        for data in (
+            ipp_reply(),
+            b"\x02\x00\x00\x00\x00\x00\x00\x01\x04"
+            + ipp_wire._attr(0x49, b"document-format-supported", b"image/jpeg")
+            + b"\x03",
+        ):
+            hass = types.SimpleNamespace(session=FakeSession(FakeResponse(data)))
+            with self.assertRaises(OSError):
+                await transport.verify_queue(hass, "addon.local.hass.io")
+
+    async def test_ambiguous_missing_duplicate_and_wrong_id(self):
+        prefix = b"\x02\x00\x00\x00\x00\x00\x00\x01\x02"
+        id_attr = ipp_wire._attr(0x21, b"job-id", (42).to_bytes(4, "big"))
+        for data in (
+            prefix + b"\x03",
+            prefix + id_attr + id_attr + b"\x03",
+            prefix + ipp_wire._attr(0x42, b"job-id", b"42") + b"\x03",
+            ipp_reply()[:-1],
+            ipp_reply() + b"x",
+            b"\x02\x00\x00\x00\x00\x00\x00\x02\x03",
+        ):
+            session = FakeSession(FakeResponse(data))
+            client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+            with self.assertRaises(transport.SubmissionError) as raised:
+                await client.submit(b"%PDF-1.4", "ha-samsung-token")
+            self.assertTrue(raised.exception.job_may_exist)
+            self.assertEqual(len(session.requests), 1)
+
+    async def test_status_requires_matching_id_and_marker(self):
+        prefix = b"\x02\x00\x00\x00\x00\x00\x00\x01\x02"
+        id_attr = ipp_wire._attr(0x21, b"job-id", (42).to_bytes(4, "big"))
+        state_attr = ipp_wire._attr(0x23, b"job-state", (5).to_bytes(4, "big"))
+        for data in (
+            ipp_reply(job_id=43),
+            prefix + id_attr + state_attr + b"\x03",
+            prefix + id_attr + id_attr + state_attr + b"\x03",
+        ):
+            client = transport.QueueClient(
+                types.SimpleNamespace(session=FakeSession(FakeResponse(data))), "addon.local.hass.io"
+            )
+            with self.assertRaises(transport.IppError):
+                await client.status(42, "ha-samsung-token")
+        client = transport.QueueClient(
+            types.SimpleNamespace(session=FakeSession(FakeResponse(ipp_reply(marker="different")))),
+            "addon.local.hass.io",
+        )
+        with self.assertRaises(transport.HistoryLost):
+            await client.status(42, "ha-samsung-token")
+
+    async def test_stopped_and_lost_history(self):
+        session = FakeSession(FakeResponse(ipp_reply(state=6)))
+        client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+        self.assertEqual(await client.status(42, "ha-samsung-token"), "stopped")
+        session.response = FakeResponse(ipp_reply(status=0x406))
+        with self.assertRaises(transport.HistoryLost):
+            await client.status(42, "ha-samsung-token")
+
+    async def test_cancel_rejects_contradictory_id(self):
+        session = FakeSession(FakeResponse(ipp_reply(job_id=43)))
+        client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+        with self.assertRaises(transport.IppError):
+            await client.cancel(42)
+        self.assertEqual(len(session.requests), 1)
+
+    async def test_missing_submit_state_retains_job_id(self):
+        data = (
+            b"\x02\x00\x00\x00\x00\x00\x00\x01\x02"
+            + ipp_wire._attr(0x21, b"job-id", (42).to_bytes(4, "big"))
+            + b"\x03"
+        )
+        client = transport.QueueClient(
+            types.SimpleNamespace(session=FakeSession(FakeResponse(data))), "addon.local.hass.io"
+        )
+        self.assertEqual(await client.submit(b"%PDF-1.4", "ha-samsung-token"), (42, "unknown"))

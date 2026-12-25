@@ -1,5 +1,6 @@
 import ipaddress
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -16,6 +17,37 @@ _ROUTES = (
 
 
 class StartupTests(unittest.TestCase):
+    def test_config_error_reports_specific_failure_without_temporary_path(self):
+        root = Path("/tmp/samsung-print-private")
+        args = [
+            sys.executable, "-c",
+            "import sys; sys.stderr.buffer.write(sys.argv[1].encode()); sys.exit(1)",
+            f"Unable to create {root}/spool/tmp\x1b\n",
+        ]
+        with patch.object(addon, "log") as log:
+            result = addon.command(
+                args, on_failure=lambda code, stderr: addon.report_config_failure(code, stderr, root)
+            )
+        self.assertIsNone(result)
+        self.assertEqual([call.args[0] for call in log.call_args_list], [
+            "cupsd -t: kod wyjścia 1.",
+            "cupsd -t: Unable to create <katalog CUPS>/spool/tmp",
+        ])
+
+    def test_config_error_diagnostics_are_bounded(self):
+        with patch.object(addon, "log") as log:
+            addon.report_config_failure(1, (b"x" * 305 + b"\n") * 20, Path("/tmp/private"))
+        self.assertEqual(log.call_count, 13)
+        self.assertEqual(log.call_args.args[0], "cupsd -t: " + "x" * 300)
+
+    def test_config_error_temp_path_is_redacted_before_truncation(self):
+        root = Path("/tmp/samsung-print-private")
+        stderr = b" " * 4080 + b"\n" + str(root).encode() + b"/spool/tmp"
+        with patch.object(addon, "log") as log:
+            addon.report_config_failure(1, stderr, root)
+        self.assertIn("<katalog CUPS>", log.call_args.args[0])
+        self.assertNotIn("/tmp/", log.call_args.args[0])
+
     def test_gateway_requires_exactly_one_default_route(self):
         self.assertEqual(addon.bridge_route(_ROUTES), ("eth0", ipaddress.IPv4Address("172.30.32.1")))
         for routes in (_ROUTES.splitlines()[0], _ROUTES + _ROUTES.splitlines()[1] + "\n"):

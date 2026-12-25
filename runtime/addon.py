@@ -117,12 +117,12 @@ def options(path, networks):
         raise StartupError("Ustaw poprawny printer_uri fizycznej drukarki.") from None
 
 
-def command(args, *, timeout=10, output=False, env=None):
+def command(args, *, timeout=10, output=False, env=None, on_failure=None):
     wait(0)
     child = subprocess.Popen(
         args, stdin=subprocess.DEVNULL, env=env,
         stdout=subprocess.PIPE if output else subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE if on_failure is not None else subprocess.DEVNULL,
     )
     deadline = time.monotonic() + timeout
     try:
@@ -130,9 +130,13 @@ def command(args, *, timeout=10, output=False, env=None):
             wait(0)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                if on_failure is not None:
+                    on_failure(None, b"")
                 return None
             try:
-                stdout, _ = child.communicate(timeout=min(remaining, 0.25))
+                stdout, stderr = child.communicate(timeout=min(remaining, 0.25))
+                if child.returncode != 0 and on_failure is not None:
+                    on_failure(child.returncode, stderr)
                 return (stdout if output else True) if child.returncode == 0 else None
             except subprocess.TimeoutExpired:
                 continue
@@ -140,6 +144,20 @@ def command(args, *, timeout=10, output=False, env=None):
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+def report_config_failure(code, stderr, root):
+    """Report only the config check, before any device or job is configured."""
+    if code is None:
+        log("cupsd -t: przekroczono limit czasu.")
+        return
+    log(f"cupsd -t: kod wyjścia {code}.")
+    redacted = stderr.replace(os.fsencode(root), b"<katalog CUPS>")
+    text = redacted[:4096].decode("utf-8", errors="replace")
+    for line in text.splitlines()[:12]:
+        safe = "".join(char for char in line if char.isprintable())
+        if safe:
+            log(f"cupsd -t: {safe[:300]}")
 
 
 _JOB_LOG = re.compile(rb"^[EW] \[[^\]\r\n]+\] \[Job \d+\] (.*)")
@@ -227,7 +245,8 @@ class Scheduler:
             path.chmod(0o600)
         self.env = {**os.environ, "LC_ALL": "C", "CUPS_SERVER": str(self.socket), "HOME": str(root)}
         args = ["/usr/sbin/cupsd", "-c", str(conf), "-s", str(self.files_conf)]
-        if not command([*args, "-t"], env=self.env):
+        if not command([*args, "-t"], env=self.env,
+                       on_failure=lambda code, stderr: report_config_failure(code, stderr, root)):
             raise StartupError("Konfiguracja CUPS nie przeszła cupsd -t.")
         wait(0)
         self.process = subprocess.Popen(

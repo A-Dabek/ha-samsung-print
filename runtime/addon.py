@@ -1,5 +1,6 @@
 """Foreground supervisor for a single, disposable CUPS queue."""
 
+from dataclasses import dataclass
 import errno
 import fcntl
 import ipaddress
@@ -166,6 +167,7 @@ _CONNECTING = re.compile(rb"Connecting to \S+:\d+")
 _DOCUMENT_REPLY = re.compile(rb"(Print-Job|Send-Document): ([a-z0-9-]+) \(.*\)")
 _TRACE_LIMIT = 16
 _TRACE_LINE_LIMIT = 4096
+_TRACE_TIME_LIMIT = 3600
 _LOG_CATEGORIES = {
     b"Samsung backend wrapper started.": "Uruchomiono pośrednik backendu CUPS.",
     b"Samsung backend wrapper rejected input.": "Pośrednik backendu CUPS odrzucił dane wejściowe.",
@@ -192,6 +194,24 @@ def job_log(line):
     return _LOG_CATEGORIES.get(message)
 
 
+@dataclass(slots=True)
+class _BackendTrace:
+    start: float
+    connection: float | None = None
+    document_marker: float | None = None
+    operation: str = "unavailable"
+    status: str = "unavailable"
+
+
+def _trace_elapsed(start, observed):
+    if observed is None:
+        return "unavailable"
+    elapsed = max(0, observed - start)
+    if elapsed >= _TRACE_TIME_LIMIT:
+        return f">={_TRACE_TIME_LIMIT}s"
+    return f"{elapsed:.3f}s"
+
+
 def scheduler_log(pipe):
     with pipe:
         last = {}
@@ -203,39 +223,43 @@ def scheduler_log(pipe):
                 while line and not line.endswith(b"\n"):
                     line = pipe.readline(_TRACE_LINE_LIMIT + 1)
                 continue
+            now = time.monotonic()
             match = _TRACE_LOG.fullmatch(line)
             if match:
                 level, job, text = match.groups()
                 if level == b"W" and text == b"Samsung backend wrapper started.":
                     if len(traces) >= _TRACE_LIMIT and job not in traces:
                         traces.pop(next(iter(traces)))
-                    traces[job] = [False, "unavailable", "unavailable"]
+                    traces[job] = _BackendTrace(now)
                 elif job in traces:
                     trace = traces[job]
                     if level == b"D" and _CONNECTING.fullmatch(text):
-                        trace[0] = True
+                        if trace.connection is None:
+                            trace.connection = now
                     elif level == b"D" and (reply := _DOCUMENT_REPLY.fullmatch(text)):
-                        trace[1] = "print-job" if reply[1] == b"Print-Job" else "send-document"
+                        trace.document_marker = now
+                        trace.operation = "print-job" if reply[1] == b"Print-Job" else "send-document"
                         status = reply[2]
                         if status in (b"successful-ok", b"successful-ok-ignored-or-substituted-attributes",
                                       b"successful-ok-conflicting-attributes"):
-                            trace[2] = "success"
+                            trace.status = "success"
                         elif status.startswith((b"client-error-", b"server-error-")):
-                            trace[2] = "error"
+                            trace.status = "error"
                         else:
-                            trace[2] = "unavailable"
+                            trace.status = "unavailable"
                     elif level == b"W" and text in (
                         b"Samsung backend wrapper rejected input.",
                         b"Samsung backend returned nonzero.",
                         b"Samsung backend returned success; print not confirmed.",
                     ):
-                        observed = "yes" if trace[0] else "not observed"
-                        log(f"Diagnostyka backendu: dane początkowe={observed}; "
-                            f"operacja={trace[1]}; status dokumentu={trace[2]}; "
-                            "wynik zdalny=unavailable.")
+                        log(f"Diagnostyka backendu: operacja={trace.operation}; "
+                            f"status dokumentu={trace.status}; "
+                            "wynik zdalny=unavailable; czasy od komunikatu startu: "
+                            f"próba połączenia={_trace_elapsed(trace.start, trace.connection)}; "
+                            f"komunikat statusu={_trace_elapsed(trace.start, trace.document_marker)}; "
+                            f"komunikat końcowy={_trace_elapsed(trace.start, now)}.")
                         del traces[job]
             message = job_log(line)
-            now = time.monotonic()
             if message and now - last.get(message, -POLL) >= POLL:
                 log(message)
                 last[message] = now

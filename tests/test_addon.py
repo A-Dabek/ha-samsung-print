@@ -215,12 +215,11 @@ class StartupTests(unittest.TestCase):
         summaries = [call.args[0] for call in log.call_args_list
                      if call.args[0].startswith("Diagnostyka backendu:")]
         self.assertEqual(len(summaries), 3)
-        self.assertIn("dane początkowe=not observed; operacja=unavailable; status dokumentu=unavailable",
-                      summaries[0])
-        self.assertIn("dane początkowe=yes; operacja=send-document; status dokumentu=success",
-                      summaries[1])
+        self.assertIn("operacja=unavailable; status dokumentu=unavailable", summaries[0])
+        self.assertIn("operacja=send-document; status dokumentu=success", summaries[1])
         self.assertIn("operacja=print-job; status dokumentu=error", summaries[2])
         self.assertTrue(all("wynik zdalny=unavailable" in item for item in summaries))
+        self.assertNotIn("dane początkowe", " ".join(summaries))
         self.assertNotIn("private", " ".join(summaries))
         self.assertNotIn("secret", " ".join(summaries))
 
@@ -237,6 +236,43 @@ class StartupTests(unittest.TestCase):
                      if call.args[0].startswith("Diagnostyka backendu:")]
         self.assertEqual(len(summaries), 1)
         self.assertIn("operacja=unavailable; status dokumentu=unavailable", summaries[0])
+
+    def test_observation_times_are_relative_per_job_and_bounded(self):
+        def line(job, message, level=b"W"):
+            return level + b" [private-date] [Job " + job + b"] " + message + b"\n"
+
+        start = b"Samsung backend wrapper started."
+        end = b"Samsung backend returned success; print not confirmed."
+        trace = b"".join((
+            line(b"111", start),
+            line(b"222", start),
+            line(b"111", b"Connecting to private-host:631", b"D"),
+            line(b"222", end),
+            line(b"111", b"Connecting to other-private-host:631", b"D"),
+            line(b"111", b"Print-Job: server-error-busy (private.pdf)", b"D"),
+            line(b"111", b"Send-Document: successful-ok (private.pdf)", b"D"),
+            line(b"111", end),
+            line(b"333", start),
+            line(b"333", end),
+            line(b"444", end),
+            line(b"555", start),
+        ))
+        with patch.object(addon.time, "monotonic",
+                          side_effect=[100, 101, 102, 103, 104, 105, 106, 110, 200, 4000, 4001, 4002]), \
+             patch.object(addon, "log") as log:
+            addon.scheduler_log(io.BytesIO(trace))
+        summaries = [call.args[0] for call in log.call_args_list
+                     if call.args[0].startswith("Diagnostyka backendu:")]
+        self.assertEqual(len(summaries), 3)
+        self.assertIn("próba połączenia=unavailable; komunikat statusu=unavailable; "
+                      "komunikat końcowy=2.000s", summaries[0])
+        self.assertIn("operacja=send-document; status dokumentu=success", summaries[1])
+        self.assertIn("próba połączenia=2.000s; komunikat statusu=6.000s; "
+                      "komunikat końcowy=10.000s", summaries[1])
+        self.assertIn("próba połączenia=unavailable; komunikat statusu=unavailable; "
+                      "komunikat końcowy=>=3600s", summaries[2])
+        for secret in ("private", "111", "222", "333", "444", "555"):
+            self.assertNotIn(secret, " ".join(summaries))
 
     def test_trace_capacity_is_bounded_and_print_job_success_is_recognized(self):
         trace = b"".join(

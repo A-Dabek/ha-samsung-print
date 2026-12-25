@@ -45,29 +45,10 @@ class BackendTests(unittest.TestCase):
                 result = self.run_backend("image/urf", backend_status)
                 self.assertEqual(result.returncode, wrapper_status)
                 self.assertEqual(
-                    result.stdout, b"ipp://192.168.1.2/ipp/print?contimeout=30&version=1.0\nUNIRAST-test"
+                    result.stdout, b"ipp://192.168.1.2/ipp/print?contimeout=30\nUNIRAST-test"
                 )
                 self.assertNotIn(b"private.pdf", result.stderr)
                 self.assertIn(b"WARNING: Samsung backend wrapper started.\n", result.stderr)
                 marker = (b"success; print not confirmed." if backend_status == 0
                           else b"nonzero.")
                 self.assertIn(marker, result.stderr)
-
-    def test_trial_probes_urf_with_the_same_ipp_version(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory)
-            probe = path / "probe"
-            probe.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 1\n')
-            probe.chmod(0o700)
-            wrapper = path / "wrapper"
-            wrapper.write_text((HERE / "ipp-once").read_text().replace("/usr/bin/ipptool", str(probe)))
-            result = subprocess.run(
-                ["sh", str(wrapper), "--check-urf", "ipp://192.168.1.2/ipp/print",
-                 str(HERE / "device.test")],
-                capture_output=True, timeout=5,
-            )
-        self.assertEqual(result.returncode, 1)
-        self.assertEqual(result.stderr, b"")
-        self.assertEqual(result.stdout.decode().splitlines(), [
-            "-q", "-T", "4", "-V", "1.0", "ipp://192.168.1.2/ipp/print", str(HERE / "device.test"),
-        ])

@@ -1,5 +1,5 @@
 name: HA Samsung Print
-version: "0.1.7"
+version: "0.1.8"
 slug: ha_samsung_print
 description: Driverless IPP print queue for a Samsung printer
 arch:

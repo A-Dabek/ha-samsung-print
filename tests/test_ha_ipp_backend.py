@@ -180,6 +180,55 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
         self.client = FakeClient()
         self.runtime = backend.Runtime(self.client)
 
+    async def test_diagnostic_events_are_redacted_and_not_poll_noise(self):
+        request = FakeRequest(self.runtime, b"%PDF-secret-payload")
+        with self.assertLogs("test_ha_ipp_package", level="DEBUG") as logs:
+            with patch.object(backend.secrets, "token_hex", return_value="s" * 32):
+                _, accepted = await backend.PrintView().post(request)
+            request.headers[backend.TOKEN_HEADER] = accepted["job_token"]
+            await backend.JobView().get(request, "42")
+            await backend.JobView().get(request, "42")
+            self.client.state = "printing"
+            await backend.JobView().get(request, "42")
+            self.client.status_error = transport.IppError("secret-exception")
+            await backend.JobView().get(request, "42")
+            self.client.status_error = None
+            await backend.CancelView().post(request, "42")
+        output = "\n".join(logs.output)
+        for event in ("submission dispatched", "submission accepted", "queued -> printing",
+                      "status temporarily unavailable", "Cancellation requested",
+                      "readback confirmed: state=canceled"):
+            self.assertIn(event, output)
+        self.assertEqual(output.count("Job state changed"), 2)
+        for secret in ("secret-payload", "secret-exception", "s" * 32, "42", "document.pdf"):
+            self.assertNotIn(secret, output)
+        self.assertEqual(len(self.client.submissions), 1)
+        self.assertEqual(self.client.cancel_calls, [42])
+
+    async def test_submission_and_cancel_uncertainty_logs(self):
+        for may_exist, expected in ((True, "submission uncertain"), (False, "definitely rejected")):
+            async def fail(document, marker):
+                raise transport.SubmissionError("secret-error", job_may_exist=may_exist)
+
+            self.client.submit = fail
+            with self.assertLogs("test_ha_ipp_package", level="DEBUG") as logs:
+                await backend.PrintView().post(FakeRequest(self.runtime))
+            self.assertIn(expected, "\n".join(logs.output))
+            self.assertNotIn("secret-error", "\n".join(logs.output))
+
+        self.runtime.remember(42, backend.Job("a" * 32, "queued"))
+        request = FakeRequest(self.runtime)
+        request.headers[backend.TOKEN_HEADER] = "a" * 32
+
+        async def unconfirmed(job_id):
+            self.client.cancel_calls.append(job_id)
+
+        self.client.cancel = unconfirmed
+        with self.assertLogs("test_ha_ipp_package", level="DEBUG") as logs:
+            await backend.CancelView().post(request, "42")
+        self.assertIn("Cancellation uncertain: readback active", "\n".join(logs.output))
+        self.assertEqual(self.client.cancel_calls, [42])
+
     async def test_shared_http_contract(self):
         for job_id in (CONTRACT["minimum_id"], CONTRACT["maximum_id"]):
             for state in CONTRACT["active_states"]:
@@ -443,6 +492,25 @@ def ipp_reply(status=0, job_id=42, state=3, marker="ha-samsung-token"):
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_history_loss_and_transport_failure_log_categories(self):
+        session = FakeSession(FakeResponse(ipp_reply(status=0x406)))
+        client = transport.QueueClient(types.SimpleNamespace(session=session), "secret-host")
+        with self.assertLogs("test_ha_ipp_package", level="DEBUG") as logs:
+            with self.assertRaises(transport.HistoryLost):
+                await client.status(42, "secret-marker")
+            session.response = FakeResponse(ipp_reply(marker="other-secret-marker"))
+            with self.assertRaises(transport.HistoryLost):
+                await client.status(42, "secret-marker")
+            session.response = FakeResponse(b"secret-response", 503)
+            with self.assertRaises(transport.SubmissionError):
+                await client.submit(b"%PDF-secret-document", "secret-marker")
+        output = "\n".join(logs.output)
+        for event in ("history lost: not found", "history lost: marker mismatch",
+                      "transport failure: http status"):
+            self.assertIn(event, output)
+        self.assertNotIn("secret", output)
+        self.assertEqual(len(session.requests), 3)
+
     async def test_single_submission_no_redirect(self):
         session = FakeSession(FakeResponse(ipp_reply()))
         client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")

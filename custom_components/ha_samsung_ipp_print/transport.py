@@ -6,6 +6,8 @@ Copyright (c) William Leonhardt, MIT license; see LICENSE.ipp-print.
 
 from __future__ import annotations
 
+import logging
+
 import aiohttp
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
@@ -16,6 +18,7 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 CHUNK_BYTES = 64 * 1024
 POLL_TIMEOUT = 10
 PRINT_TIMEOUT = 120
+_LOGGER = logging.getLogger(__name__)
 
 
 class IppError(Exception):
@@ -90,17 +93,21 @@ class QueueClient:
                 allow_redirects=False,
             ) as response:
                 if response.status != 200:
+                    _LOGGER.debug("IPP transport failure: http status")
                     raise IppError(f"IPP endpoint returned HTTP {response.status}")
                 content = bytearray()
                 async for chunk in response.content.iter_chunked(CHUNK_BYTES):
                     if len(content) + len(chunk) > MAX_RESPONSE_BYTES:
+                        _LOGGER.debug("IPP transport failure: response too large")
                         raise IppError("IPP response exceeds limit")
                     content.extend(chunk)
             result = decode_response(bytes(content))
             if result.request_id != 1:
+                _LOGGER.debug("IPP transport failure: response correlation")
                 raise IppError("IPP response request ID mismatch")
             return result
         except (aiohttp.ClientError, TimeoutError, ValueError, OSError) as exc:
+            _LOGGER.debug("IPP transport failure: communication or invalid response")
             raise IppError("IPP communication failed") from exc
 
     async def probe(self) -> None:
@@ -141,6 +148,7 @@ class QueueClient:
             build_job_request(9, self._uri, job_id), POLL_TIMEOUT
         )
         if response.status == 0x0406:
+            _LOGGER.debug("Job history lost: not found")
             raise HistoryLost("IPP job no longer exists")
         if response.status not in (0, 1, 2):
             raise IppError("IPP job status unavailable")
@@ -151,6 +159,7 @@ class QueueClient:
         if type(returned_marker) is not str:
             raise IppError("IPP job marker unavailable")
         if returned_marker != marker:
+            _LOGGER.debug("Job history lost: marker mismatch")
             raise HistoryLost("IPP job has been replaced")
         return _state(_job_evidence(response, "job-state", 0x23))
 

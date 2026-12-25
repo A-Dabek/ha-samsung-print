@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass, field
+import logging
 from pathlib import Path
 import secrets
 
@@ -21,6 +22,12 @@ UPLOAD_TIMEOUT = 60
 MAX_JOBS = 128
 TOKEN_HEADER = "X-HA-Samsung-Job-Token"
 TERMINAL_STATES = frozenset(("canceled", "aborted", "completed"))
+_LOGGER = logging.getLogger(__name__)
+_STATE_LABELS = frozenset(("accepted", "queued", "printing", "stopped", "canceled", "aborted", "completed", "unknown"))
+
+
+def _state_label(state):
+    return state if state in _STATE_LABELS else "unrecognized"
 
 
 @dataclass
@@ -100,11 +107,14 @@ async def _observe(request, runtime, job_id, job):
     except HistoryLost:
         state = "unknown"
     except IppError:
+        _LOGGER.debug("Job status temporarily unavailable")
         if not _still_bound(request, runtime, job_id, job):
             return _error("Unknown job", 404)
         return _error("Job status temporarily unavailable", 502)
     if not _still_bound(request, runtime, job_id, job):
         return _error("Unknown job", 404)
+    if job.state != state:
+        _LOGGER.debug("Job state changed: %s -> %s", _state_label(job.state), _state_label(state))
     job.state = state
     return None
 
@@ -144,16 +154,24 @@ class PrintView(HomeAssistantView):
             if _runtime(request) is not runtime:
                 return _error("Printer is not configured", 503)
             token = secrets.token_hex(16)
+            _LOGGER.debug("Print submission dispatched")
             try:
                 job_id, state = await runtime.client.submit(bytes(document), _marker(token))
             except SubmissionError as exc:
                 if _runtime(request) is not runtime:
+                    _LOGGER.debug("Print submission uncertain: runtime changed")
                     return _error("Print result is unknown", 502, True)
+                if exc.job_may_exist:
+                    _LOGGER.debug("Print submission uncertain")
+                else:
+                    _LOGGER.debug("Print submission definitely rejected")
                 return _error(
                     str(exc), 502 if exc.job_may_exist else 400, exc.job_may_exist
                 )
             if _runtime(request) is not runtime:
+                _LOGGER.debug("Print submission uncertain: runtime changed")
                 return _error("Print result is unknown", 502, True)
+            _LOGGER.debug("Print submission accepted: state=%s", _state_label(state))
             job = Job(token, state)
             runtime.remember(job_id, job)
             return _success(job_id, job)
@@ -195,19 +213,28 @@ class CancelView(HomeAssistantView):
             if job.cancel_attempted:
                 return _error("Cancellation not confirmed", 502)
             job.cancel_attempted = True
+            _LOGGER.debug("Cancellation requested")
             try:
                 await runtime.client.cancel(parsed_id)
             except IppError:
+                _LOGGER.debug("Cancellation uncertain: request failed")
                 if not _still_bound(request, runtime, parsed_id, job):
                     return _error("Unknown job", 404)
                 return _error("Cancellation not confirmed", 502)
             if not _still_bound(request, runtime, parsed_id, job):
+                _LOGGER.debug("Cancellation uncertain: binding changed")
                 return _error("Unknown job", 404)
             error = await _observe(request, runtime, parsed_id, job)
             if error is not None:
+                _LOGGER.debug("Cancellation uncertain: readback failed")
                 return error
             if job.state not in TERMINAL_STATES and job.state != "unknown":
+                _LOGGER.debug("Cancellation uncertain: readback active")
                 return _error("Cancellation not confirmed", 502)
+            if job.state == "unknown":
+                _LOGGER.debug("Cancellation uncertain: history lost")
+            else:
+                _LOGGER.debug("Cancellation readback confirmed: state=%s", _state_label(job.state))
             return _success(parsed_id, job)
 
 

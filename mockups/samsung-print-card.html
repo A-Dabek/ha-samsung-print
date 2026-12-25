@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Samsung Print — podgląd karty</title>
+  <style>
+    :root {
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #eff5f5;
+      background: #101518;
+      --muted: #a4b3b6;
+      --line: #334246;
+      --accent: #87e4c4;
+      --status: var(--accent);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    button, summary { font: inherit; }
+    main { width: min(100% - 32px, 640px); margin: clamp(24px, 8vh, 80px) auto 48px; }
+    .demo { margin-bottom: 24px; }
+    .eyebrow {
+      margin: 0;
+      color: var(--muted);
+      font-size: .73rem;
+      font-weight: 700;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    .demo h1 { margin: 3px 0 0; font-size: clamp(1.45rem, 5vw, 2rem); letter-spacing: -.045em; }
+    .demo p:not(.eyebrow) { margin: 4px 0 12px; color: var(--muted); font-size: .88rem; }
+    .options { display: flex; flex-wrap: wrap; gap: 6px; border: 0; padding: 0; margin: 0; }
+    .options legend { padding: 0; margin-bottom: 6px; font-size: .8rem; color: var(--muted); }
+    .option { position: relative; }
+    .option input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .option label {
+      display: grid;
+      align-items: center;
+      min-height: 36px;
+      padding: 4px 11px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: .8rem;
+    }
+    .option label:hover { color: #eff5f5; border-color: var(--muted); }
+    .option input:checked + label { background: #203b36; border-color: #487263; color: #c6ffeb; }
+    .option input:focus-visible + label, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+    .printer-card {
+      overflow: hidden;
+      background: #192124;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      box-shadow: 0 15px 48px #0004;
+    }
+    .printer-card[data-mode="unknown"] { --status: #ffd18c; }
+    .printer-card[data-mode="idle"],
+    .printer-card[data-mode="canceled"] { --status: #cad3d6; }
+    .hero {
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) clamp(138px, 38%, 220px);
+      align-items: center;
+      gap: 10px;
+      min-height: 205px;
+      padding: 25px 28px;
+      background: radial-gradient(ellipse at 86% 32%, #25403e, transparent 70%), #1b272a;
+    }
+    .hero h2 {
+      margin: 4px 0 14px;
+      font-size: clamp(1.48rem, 5vw, 2.45rem);
+      line-height: 1.02;
+      letter-spacing: -.052em;
+      overflow-wrap: anywhere;
+    }
+    .status {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      margin: 0;
+      padding: 4px 10px;
+      border: 1px solid color-mix(in srgb, var(--status) 42%, transparent);
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--status) 8%, transparent);
+      color: var(--status);
+      font-size: .76rem;
+      font-weight: 650;
+    }
+    .status::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .status-note { min-height: 3em; margin: 7px 0 0; color: var(--muted); font-size: .82rem; }
+    .printer-art { display: block; width: 100%; color: var(--status); }
+    .body { padding: 18px 28px 22px; }
+    .file-panel {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-top: 9px;
+      padding: 13px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #151c1e;
+    }
+    .file-info { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 160px; }
+    .file-icon {
+      display: grid;
+      flex: none;
+      place-items: center;
+      width: 39px;
+      height: 39px;
+      border-radius: 10px;
+      background: #233430;
+      color: #b6e9d8;
+    }
+    .file-icon svg { width: 20px; height: 20px; }
+    .file-name { display: block; font-size: .89rem; overflow-wrap: anywhere; }
+    .file-meta { display: block; color: var(--muted); font-size: .75rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .action {
+      min-height: 42px;
+      padding: 6px 13px;
+      border: 1px solid #506062;
+      border-radius: 9px;
+      background: #202c2e;
+      color: #eff5f5;
+      font-size: .84rem;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .action:hover:not(:disabled) { filter: brightness(1.13); }
+    .action:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .action.primary { flex: 1; background: var(--accent); border-color: var(--accent); color: #102b24; }
+    .action:disabled { background: #202a2c; border-color: #394649; color: #a4b3b6; cursor: not-allowed; }
+    .action.sample { margin-top: 10px; min-height: 36px; font-weight: 500; }
+    .feedback { margin: 7px 0 0; color: #ffd18c; font-size: .79rem; }
+    .feedback:empty { margin: 0; }
+    details { margin-top: 14px; border-top: 1px solid var(--line); }
+    summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 44px;
+      color: var(--muted);
+      cursor: pointer;
+      list-style: none;
+      font-size: .85rem;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary:hover { color: #eff5f5; }
+    summary svg { width: 16px; height: 16px; }
+    details[open] summary svg { transform: rotate(180deg); }
+    dl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0; }
+    dl > div { background: #151c1e; padding: 9px 11px; border-radius: 9px; }
+    dt { color: var(--muted); font-size: .75rem; }
+    dd { margin: 2px 0 0; font-size: .9rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    @media (max-width: 470px) {
+      .hero { min-height: 0; grid-template-columns: minmax(0, 1fr) minmax(85px, 36%); padding: 18px 16px; }
+      .body { padding: 15px 16px 13px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="demo">
+      <p class="eyebrow">Home Assistant / podgląd</p>
+      <h1>Karta drukarki</h1>
+      <p>Makieta z danymi demonstracyjnymi. Nie jest połączona z drukarką.</p>
+      <fieldset class="options">
+        <legend>Scenariusz podglądu</legend>
+        <div class="option"><input id="idle" type="radio" name="mode" value="idle" checked><label for="idle">Start</label></div>
+        <div class="option"><input id="queued" type="radio" name="mode" value="queued"><label for="queued">W kolejce</label></div>
+        <div class="option"><input id="printing" type="radio" name="mode" value="printing"><label for="printing">Drukuje</label></div>
+        <div class="option"><input id="completed" type="radio" name="mode" value="completed"><label for="completed">Zakończono</label></div>
+        <div class="option"><input id="canceled" type="radio" name="mode" value="canceled"><label for="canceled">Anulowano</label></div>
+        <div class="option"><input id="unknown" type="radio" name="mode" value="unknown"><label for="unknown">Wynik nieznany</label></div>
+      </fieldset>
+      <button class="action sample" type="button" id="sample">Użyj przykładowego PDF-u</button>
+    </header>
+
+    <article class="printer-card" aria-labelledby="model" data-mode="idle">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">Drukowanie PDF</p>
+          <h2 id="model">Samsung Print</h2>
+          <div aria-live="polite" aria-atomic="true">
+            <p class="status" id="status">Brak zadania</p>
+            <p class="status-note" id="status-note">Wybierz dokument, aby rozpocząć.</p>
+          </div>
+        </div>
+        <svg class="printer-art" viewBox="0 0 240 173" aria-hidden="true">
+          <defs>
+            <linearGradient id="top" x2="0" y2="1" gradientUnits="objectBoundingBox">
+              <stop stop-color="#f6fffa"/><stop offset="1" stop-color="#a8bfba"/>
+            </linearGradient>
+            <linearGradient id="front" x2="0" y2="1" gradientUnits="objectBoundingBox">
+              <stop stop-color="#afc7c1"/><stop offset="1" stop-color="#657d7d"/>
+            </linearGradient>
+          </defs>
+          <g fill="none" stroke="#799a93" opacity=".27">
+            <rect x="4" y="12" width="232" height="149" rx="18"/>
+            <path d="M4 49h232M4 87h232M4 124h232M43 12v149M81 12v149M120 12v149M159 12v149M198 12v149"/>
+          </g>
+          <ellipse cx="123" cy="145" rx="89" ry="15" fill="#101819" opacity=".6"/>
+          <path d="M35 74l18-27q5-7 14-7h118q7 0 11 7l12 27v45q0 11-11 11H47q-12 0-12-11z" fill="#2c4042" stroke="#78928e" stroke-width="2"/>
+          <path d="M35 74l18-27q5-7 14-7h118q7 0 11 7l12 27z" fill="url(#top)"/>
+          <path d="M54 63l12-15h119l11 15z" fill="#526c6a"/>
+          <path d="M63 63l6-9h113l6 9z" fill="#344b4d"/>
+          <path d="M35 76h173v39q0 10-10 10H45q-10 0-10-10z" fill="url(#front)"/>
+          <path d="M35 80h173M44 118h152" stroke="#4b6264" stroke-width="2"/>
+          <rect x="62" y="90" width="102" height="19" rx="4" fill="#233234"/>
+          <path d="M77 101h67l18 37H57z" fill="#e1efeb" stroke="#779390" stroke-width="1.5"/>
+          <path d="M79 112h59m-63 7h62m-66 7h42" stroke="#96aeaa" stroke-linecap="round" stroke-width="2"/>
+          <circle cx="185" cy="95" r="5" fill="#273639"/>
+          <circle cx="185" cy="95" r="2.8" fill="currentColor"/>
+        </svg>
+      </header>
+
+      <div class="body">
+        <section aria-labelledby="document-heading">
+          <h3 class="eyebrow" id="document-heading">Dokument</h3>
+          <div class="file-panel">
+            <div class="file-info">
+              <span class="file-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.25"><path d="M5 2.5h6.5l4 4v11H5z" stroke-linejoin="round"/><path d="M11 3v4h4M7.5 10h5m-5 3h5" stroke-linecap="round"/></svg>
+              </span>
+              <div aria-live="polite">
+                <strong class="file-name" id="file-name">Nie wybrano pliku</strong>
+                <span class="file-meta" id="file-meta">Jeden PDF · maks. 7 MiB</span>
+              </div>
+            </div>
+            <input id="file" type="file" accept=".pdf,application/pdf" hidden>
+            <button type="button" class="action" id="choose">Wybierz PDF</button>
+          </div>
+          <div class="actions">
+            <button type="button" class="action primary" id="print" disabled>Drukuj PDF</button>
+            <button type="button" class="action" id="cancel" hidden>Anuluj zadanie</button>
+            <button type="button" class="action" id="acknowledge" hidden>Drukarka sprawdzona</button>
+          </div>
+          <p class="feedback" id="feedback" role="status"></p>
+        </section>
+        <details id="details" hidden>
+          <summary>
+            Szczegóły zadania
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </summary>
+          <dl>
+            <div><dt>Numer zadania</dt><dd>#42</dd></div>
+            <div><dt>Źródło statusu</dt><dd>Kolejka CUPS</dd></div>
+          </dl>
+        </details>
+      </div>
+    </article>
+  </main>
+  <script>
+    const examples = {
+      idle: { status: "Brak zadania", message: "Wybierz dokument, aby rozpocząć." },
+      queued: { status: "W kolejce", message: "Kolejka przyjęła dokument.", active: true },
+      printing: { status: "Drukuje", message: "Kolejka zgłasza drukowanie.", active: true },
+      completed: { status: "Zakończono", message: "Kolejka zgłasza zakończenie zadania." },
+      canceled: { status: "Anulowano", message: "Kolejka zgłasza anulowanie zadania." },
+      unknown: { status: "Wynik nieznany", message: "Kolejka nie potwierdza wyniku. Sprawdź drukarkę przed ponownym wysłaniem.", locked: true },
+    };
+    const sample = { name: "Raport miesięczny.pdf", size: 245760 };
+    const byId = (id) => document.getElementById(id);
+    const card = document.querySelector(".printer-card");
+    const scenarios = document.querySelector(".options");
+    const file = byId("file");
+    const choose = byId("choose");
+    const useSample = byId("sample");
+    const print = byId("print");
+    const cancel = byId("cancel");
+    const acknowledge = byId("acknowledge");
+    const details = byId("details");
+    const feedback = byId("feedback");
+    let mode = "idle";
+    let selected = null;
+    let sent = null;
+    let fileCheck = 0;
+
+    function render() {
+      const example = examples[mode];
+      const documentInfo = selected ?? sent;
+      const blocked = Boolean(example.active || example.locked);
+      card.dataset.mode = mode;
+      scenarios.querySelector(`[value="${mode}"]`).checked = true;
+      byId("status").textContent = example.status;
+      byId("status-note").textContent = example.message;
+      byId("file-name").textContent = documentInfo?.name ?? "Nie wybrano pliku";
+      byId("file-meta").textContent = documentInfo
+        ? `PDF · ${new Intl.NumberFormat("pl-PL", { maximumFractionDigits: 1 }).format(documentInfo.size / 1024)} KiB`
+        : "Jeden PDF · maks. 7 MiB";
+      choose.disabled = blocked;
+      useSample.disabled = blocked;
+      print.hidden = blocked;
+      print.disabled = !selected || blocked;
+      cancel.hidden = !example.active;
+      acknowledge.hidden = !example.locked;
+      details.hidden = !sent;
+      if (!sent) details.open = false;
+    }
+
+    function showFeedback(message = "") {
+      feedback.textContent = message;
+    }
+
+    function preview(next) {
+      fileCheck += 1;
+      mode = next;
+      if (mode === "idle") {
+        selected = sent = null;
+      } else {
+        sent = selected ?? sent ?? sample;
+        selected = null;
+      }
+      showFeedback();
+      render();
+    }
+
+    function select(info) {
+      preview("idle");
+      selected = info;
+      render();
+    }
+
+    scenarios.addEventListener("change", (event) => preview(event.target.value));
+    useSample.addEventListener("click", () => {
+      if (useSample.disabled) return;
+      select(sample);
+      print.focus();
+    });
+    choose.addEventListener("click", () => file.click());
+    file.addEventListener("change", async () => {
+      const candidate = file.files[0];
+      file.value = "";
+      if (!candidate || choose.disabled) return;
+      const currentCheck = ++fileCheck;
+      if (!/\.pdf$/i.test(candidate.name) || candidate.size > 7 * 1024 * 1024) {
+        showFeedback("Wybierz niepusty plik PDF o rozmiarze do 7 MiB.");
+        return;
+      }
+      try {
+        const header = await candidate.slice(0, 1024).text();
+        if (currentCheck !== fileCheck) return;
+        if (!header.includes("%PDF-")) {
+          showFeedback("Plik nie ma nagłówka PDF.");
+          return;
+        }
+        select({ name: candidate.name, size: candidate.size });
+      } catch {
+        if (currentCheck === fileCheck) showFeedback("Nie udało się odczytać pliku.");
+      }
+    });
+    print.addEventListener("click", () => {
+      if (!selected) return;
+      preview("queued");
+      cancel.focus();
+    });
+    cancel.addEventListener("click", () => {
+      // This demo transition represents a cancellation confirmed by the queue.
+      preview("canceled");
+      choose.focus();
+    });
+    acknowledge.addEventListener("click", () => {
+      preview("idle");
+      choose.focus();
+    });
+    preview(scenarios.querySelector(":checked").value);
+  </script>
+</body>
+</html>

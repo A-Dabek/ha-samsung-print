@@ -406,7 +406,7 @@ class Scheduler:
 
 def device_available(uri):
     return command(
-        ["/usr/bin/ipptool", "-q", "-T", "4", "-V", "2.0", uri, str(HERE / "device.test")],
+        ["/bin/sh", str(HERE / "ipp-once"), "--check-urf", uri, str(HERE / "device.test")],
         timeout=8,
     ) is not None
 
@@ -425,7 +425,7 @@ def serve(address, gateway, hostname, fqdn, uri):
                     raise StartupError("Gniazdo lokalne CUPS nie jest gotowe.")
                 while not device_available(uri):
                     scheduler.alive()
-                    log("Brak odpowiedzi IPP lub obsługi URF; ponawiam odczyt możliwości.")
+                    log("Nie potwierdzono obsługi URF w trybie zgodności IPP; ponawiam odczyt możliwości.")
                     wait(PROBE_DELAYS[min(failures, len(PROBE_DELAYS) - 1)])
                     failures += 1
                 if not scheduler.start_queue(uri):

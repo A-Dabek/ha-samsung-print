@@ -168,10 +168,12 @@ _DOCUMENT_REPLY = re.compile(rb"(Print-Job|Send-Document): ([a-z0-9-]+) \(.*\)")
 _TRACE_LIMIT = 16
 _TRACE_LINE_LIMIT = 4096
 _TRACE_TIME_LIMIT = 3600
+_PREFLIGHT_FAILED = b"Samsung preflight failed; document not sent."
 _LOG_CATEGORIES = {
     b"Samsung backend wrapper started.": "Uruchomiono pośrednik backendu CUPS.",
     b"Samsung backend wrapper rejected input.": "Pośrednik backendu CUPS odrzucił dane wejściowe.",
     b"Samsung backend returned nonzero.": "Backend CUPS zakończył się błędem.",
+    _PREFLIGHT_FAILED: "Odczyt IPP przed wydrukiem nieudany; dokument nie został wysłany.",
     b"Samsung backend returned success; print not confirmed.": (
         "Backend CUPS zwrócił sukces; wydruk nie jest potwierdzony."
     ),
@@ -248,7 +250,8 @@ def scheduler_log(pipe):
                         else:
                             trace.status = "unavailable"
                     elif level == b"W" and text in (
-                        b"Samsung backend wrapper rejected input.",
+                            b"Samsung backend wrapper rejected input.",
+                            _PREFLIGHT_FAILED,
                         b"Samsung backend returned nonzero.",
                         b"Samsung backend returned success; print not confirmed.",
                     ):
@@ -406,7 +409,7 @@ class Scheduler:
 
 def device_available(uri):
     return command(
-        ["/usr/bin/ipptool", "-q", "-T", "4", "-V", "2.0", uri, str(HERE / "device.test")],
+        ["/bin/sh", str(HERE / "check-urf"), uri],
         timeout=8,
     ) is not None
 

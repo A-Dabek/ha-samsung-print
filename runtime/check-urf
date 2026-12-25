@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/ipptool -q -T 4 -V 2.0 "$1" /opt/ha-samsung-print/device.test

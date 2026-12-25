@@ -7,6 +7,12 @@ if [ "$#" -ne 5 ] || [ "$FINAL_CONTENT_TYPE" != image/urf ]; then
     exit 5 # CUPS_BACKEND_CANCEL
 fi
 
+# Repeat the read-only startup probe; only the backend gets the document stream.
+if ! /bin/sh /opt/ha-samsung-print/check-urf "$DEVICE_URI" </dev/null >/dev/null 2>&1; then
+    printf '%s\n' 'WARNING: Samsung preflight failed; document not sent.' >&2
+    exit 5 # CUPS_BACKEND_CANCEL
+fi
+
 # Linux libcups uses this directory to spool HTTP/1.0 submissions. A
 # non-directory makes that legacy, replayable path fail before upload.
 TMPDIR=/dev/null DEVICE_URI="${DEVICE_URI}?contimeout=30" /usr/lib/cups/ipp-backend "$@"

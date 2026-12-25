@@ -1,5 +1,6 @@
 import importlib.util
 import asyncio
+import json
 from pathlib import Path
 import sys
 import types
@@ -118,6 +119,7 @@ def load_backend():
 
 
 backend, transport = load_backend()
+CONTRACT = json.loads((Path(__file__).parent / "ipp/job-contract.json").read_text())
 
 
 class FakePart:
@@ -177,6 +179,43 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.client = FakeClient()
         self.runtime = backend.Runtime(self.client)
+
+    async def test_shared_http_contract(self):
+        for job_id in (CONTRACT["minimum_id"], CONTRACT["maximum_id"]):
+            for state in CONTRACT["active_states"]:
+                with self.subTest(job_id=job_id, state=state):
+                    async def submit(document, marker):
+                        return job_id, state
+
+                    self.client.submit = submit
+                    with patch.object(backend.secrets, "token_hex", return_value=CONTRACT["token"]):
+                        status, body = await backend.PrintView().post(FakeRequest(self.runtime))
+                    self.assertEqual(status, CONTRACT["submit_status"])
+                    self.assertEqual(body, {"job_id": job_id, "state": state, "job_token": CONTRACT["token"]})
+        for state in CONTRACT["terminal_states"]:
+            self.client.state = state
+            request = FakeRequest(self.runtime)
+            request.headers[backend.TOKEN_HEADER] = CONTRACT["token"]
+            status, body = await backend.JobView().get(request, str(CONTRACT["maximum_id"]))
+            self.assertEqual((status, body["state"]), (200, state))
+            self.runtime.jobs[CONTRACT["maximum_id"]].state = "queued"
+
+    async def test_upload_boundaries_and_malformed_multipart_release_slot(self):
+        limit = 7 * 1024 * 1024
+        exact = b"%PDF-" + b"x" * (limit - 5)
+        self.assertEqual((await backend.PrintView().post(FakeRequest(self.runtime, exact)))[0], 200)
+        self.assertEqual((await backend.PrintView().post(FakeRequest(self.runtime, exact + b"x")))[0], 413)
+
+        for failure in (ValueError("malformed"), TimeoutError()):
+            request = FakeRequest(self.runtime)
+
+            async def malformed():
+                raise failure
+
+            request.multipart = malformed
+            self.assertEqual((await backend.PrintView().post(request))[0], 400)
+            self.assertFalse(self.runtime.lock.locked())
+        self.assertEqual(len(self.client.submissions), 1)
 
     async def test_admin_submit_status_cancel(self):
         request = FakeRequest(self.runtime)

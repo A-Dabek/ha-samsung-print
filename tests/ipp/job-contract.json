@@ -1,0 +1,12 @@
+{
+  "token": "0123456789abcdef0123456789abcdef",
+  "active_states": ["accepted", "queued", "printing", "stopped"],
+  "terminal_states": ["canceled", "aborted", "completed"],
+  "minimum_id": 1,
+  "maximum_id": 2147483647,
+  "submit_status": 200,
+  "ambiguous_error": {
+    "status": 502,
+    "body": {"message": "Printer lost", "job_may_exist": true}
+  }
+}

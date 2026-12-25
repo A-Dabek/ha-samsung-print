@@ -29,7 +29,7 @@ RUN printf '%s\n' \
     && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d
 
 COPY runtime/ /opt/ha-samsung-print/
-RUN mv /usr/lib/cups/backend/ipp /usr/lib/cups/ipp-backend \
-    && install -m 0755 /opt/ha-samsung-print/ipp-once /usr/lib/cups/backend/ipp \
+COPY custom_components/ha_samsung_ipp_print/ipp_wire.py custom_components/ha_samsung_ipp_print/LICENSE.ipp-print /opt/ha-samsung-print/
+RUN install -m 0755 /opt/ha-samsung-print/ipp-once /usr/lib/cups/backend/ipp \
     && /usr/bin/python3 -B -c 'import cups'
 ENTRYPOINT ["/usr/bin/python3", "-B", "/opt/ha-samsung-print/addon.py"]

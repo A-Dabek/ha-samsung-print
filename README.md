@@ -29,11 +29,11 @@ Run `python3 -B -m unittest discover -s tests -v` and `sh -n runtime/ipp-once`. 
 
 Before switching from an existing CUPS queue, test a multi-page PDF and an interrupted print on HAOS. If delivery is uncertain, check the printer before submitting the job again.
 
-The add-on log reports elapsed time from the wrapper's start message to the
-first connection-attempt, last document-status and final wrapper messages.
-These are log observation times, not network timings or confirmation that the
-printer received or printed the document. Both wrapper messages are required
-for a summary; missing intermediate markers are reported as `unavailable`.
+The fixed-length transport trial buffers up to 64 MiB of converted Apple
+Raster per job in the CUPS temporary directory. It submits one IPP Print-Job
+over HTTP/1.1 with Content-Length and Connection: close. It does not force
+HTTP/1.0. The previous CUPS backend's intermediate log markers are unavailable
+in this trial. Acceptance does not confirm physical output.
 
 ## Experimental: HA Samsung IPP Print integration
 

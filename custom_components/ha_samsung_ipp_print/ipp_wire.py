@@ -35,13 +35,13 @@ def _request(operation: int, printer_uri: str, extra: bytes = b"", target: bytes
     )
 
 
-def build_print_job(printer_uri: str, marker: str) -> bytes:
-    """Build the attributes preceding the PDF bytes."""
+def build_print_job(printer_uri: str, marker: str, *, document_format: bytes = b"application/pdf") -> bytes:
+    """Build the attributes preceding the document bytes."""
     return _request(
         0x0002,
         printer_uri,
         _attr(0x42, b"job-name", marker.encode("ascii"))
-        + _attr(0x49, b"document-format", b"application/pdf"),
+        + _attr(0x49, b"document-format", document_format),
     )
 
 

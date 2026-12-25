@@ -33,13 +33,15 @@ Before switching from an existing CUPS queue, test a multi-page PDF and an inter
 
 This repository includes a separate, optional HA integration and dashboard card for this queue. The app above still runs CUPS; the integration runs inside Home Assistant Core. It does not replace `ipp_print` and does not discover printers. Its scope is one Samsung queue, PDF upload, job status and cancellation, for Home Assistant administrators only.
 
-Keep the working add-on installed; the preview does not require updating or reinstalling it. On a test instance, copy the complete `custom_components/ha_samsung_ipp_print/` directory to Home Assistant's `/config/custom_components/`, restart Core, then add **HA Samsung IPP Print** under **Settings → Devices & services**. Use the internal hostname from the app's readiness log.
+Keep the working add-on installed; the preview does not require updating or reinstalling it. In HACS, add `https://github.com/A-Dabek/ha-samsung-print` under **Custom repositories** as an **Integration**, then download **HA Samsung IPP Print**. Without HACS, copy the complete `custom_components/ha_samsung_ipp_print/` directory to Home Assistant's `/config/custom_components/` instead.
+
+Restart Core, then add **HA Samsung IPP Print** under **Settings → Devices & services**. Use the internal hostname from the app's readiness log.
 
 [![Configure HA Samsung IPP Print](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_samsung_ipp_print)
 
 The button opens configuration; it does not install the integration. After configuration, add a manual dashboard card with type `custom:ha-samsung-ipp-print-card`. It accepts PDFs up to 7 MiB and tracks jobs temporarily. Test the card against an isolated queue before using a physical printer. For a physical test, send one non-sensitive one-page PDF once and record the paper output separately from the card status. The queue may discard a job before its final state can be read. An unknown outcome is not a failure or a success: check the printer and queue before sending again.
 
-The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom_components/ha_samsung_ipp_print/LICENSE.ipp-print). The preview is not offered through HACS and has not been tested on live Home Assistant.
+The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom_components/ha_samsung_ipp_print/LICENSE.ipp-print). HACS installation uses a custom repository, not a listing in the default catalog. This preview has not been tested on live Home Assistant.
 
 ### Diagnose an uncertain job
 

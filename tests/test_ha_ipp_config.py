@@ -15,6 +15,17 @@ class IntegrationConfigTests(unittest.TestCase):
         self.assertEqual(manifest["domain"], _COMPONENT.name)
         self.assertEqual(manifest["domain"], _CONSTANTS["DOMAIN"])
 
+    def test_hacs_manifest_matches_the_discoverable_integration(self):
+        repository = _COMPONENT.parents[1]
+        hacs = json.loads((repository / "hacs.json").read_text())
+        manifest = json.loads((_COMPONENT / "manifest.json").read_text())
+        self.assertEqual(hacs["name"], manifest["name"])
+        self.assertFalse(hacs.get("content_in_root", False))
+        self.assertFalse(hacs.get("zip_release", False))
+        self.assertFalse(hacs.get("hide_default_branch", False))
+        candidates = {entry for entry in _COMPONENT.parent.iterdir() if entry.is_dir()}
+        self.assertEqual(candidates, {_COMPONENT})
+
     def test_normalizes_app_dns_name(self):
         self.assertEqual(
             _HOST("  ABC12345-ha-samsung-print.Local.Hass.IO  "),

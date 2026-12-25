@@ -30,6 +30,9 @@ class IppWireTests(unittest.TestCase):
             request = ipp_wire.build_job_request(operation, "ipp://queue", 42)
             self.assertEqual(int.from_bytes(request[2:4], "big"), operation)
             self.assertIn(b"job-id\x00\x04\x00\x00\x00*", request)
+            decoded = ipp_wire.decode_response(request)
+            names = list(decoded.groups[0].attributes)
+            self.assertEqual(names.index("job-id"), names.index("printer-uri") + 1)
         for job_id in (0, -1, 2**31, True):
             with self.assertRaises(ValueError):
                 ipp_wire.build_job_request(8, "ipp://queue", job_id)
@@ -66,7 +69,13 @@ def load_backend():
     aiohttp.ClientError = type("ClientError", (Exception,), {})
     aiohttp.ClientTimeout = lambda **kwargs: kwargs
     web = types.ModuleType("aiohttp.web")
-    web.json_response = lambda data, status=200: (status, data)
+    class JsonResponse(tuple):
+        def __new__(cls, data, status=200, headers=None):
+            response = super().__new__(cls, (status, data))
+            response.headers = headers
+            return response
+
+    web.json_response = JsonResponse
     aiohttp.web = web
 
     modules = {
@@ -179,6 +188,37 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.client = FakeClient()
         self.runtime = backend.Runtime(self.client)
+
+    async def test_json_responses_are_not_cacheable(self):
+        request = FakeRequest(self.runtime)
+        accepted = await backend.PrintView().post(request)
+        request.headers[backend.TOKEN_HEADER] = accepted[1]["job_token"]
+        responses = [
+            accepted,
+            await backend.JobView().get(request, "42"),
+            await backend.JobView().get(request, "43"),
+            await backend.CancelView().post(request, "42"),
+            await backend.PrintView().post(FakeRequest(self.runtime, b"invalid")),
+        ]
+        for response in responses:
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    async def test_extra_and_nested_multipart_are_rejected(self):
+        for parts in ([FakePart(b"%PDF-1.4"), FakePart(b"extra")], [object()]):
+            request = FakeRequest(self.runtime)
+
+            class Reader:
+                async def next(self):
+                    return parts.pop(0) if parts else None
+
+            async def multipart():
+                return Reader()
+
+            request.multipart = multipart
+            response = await backend.PrintView().post(request)
+            self.assertEqual(response[0], 400)
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(self.client.submissions, [])
 
     async def test_diagnostic_events_are_redacted_and_not_poll_noise(self):
         request = FakeRequest(self.runtime, b"%PDF-secret-payload")
@@ -492,6 +532,42 @@ def ipp_reply(status=0, job_id=42, state=3, marker="ha-samsung-token"):
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_job_evidence_must_share_one_group(self):
+        header = b"\x02\x00\x00\x00\x00\x00\x00\x01"
+        job_id = ipp_wire._attr(0x21, b"job-id", (42).to_bytes(4, "big"))
+        name = ipp_wire._attr(0x42, b"job-name", b"ha-samsung-token")
+        state = ipp_wire._attr(0x23, b"job-state", (9).to_bytes(4, "big"))
+        for groups in (
+            b"\x02" + job_id + b"\x02" + name + state,
+            b"\x02" + job_id + name + b"\x02" + state,
+            b"\x02" + job_id + name + state + b"\x01" + state,
+        ):
+            session = FakeSession(FakeResponse(header + groups + b"\x03"))
+            client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+            with self.assertRaises(transport.IppError):
+                await client.status(42, "ha-samsung-token")
+            with self.assertRaises(transport.SubmissionError) as raised:
+                await client.submit(b"%PDF-1.4", "ha-samsung-token")
+            self.assertTrue(raised.exception.job_may_exist)
+
+    async def test_localized_job_name_requires_exact_text(self):
+        def reply(text):
+            raw = b"\x00\x02en" + len(text).to_bytes(2, "big") + text
+            return (b"\x02\x00\x00\x00\x00\x00\x00\x01\x02"
+                    + ipp_wire._attr(0x21, b"job-id", (42).to_bytes(4, "big"))
+                    + ipp_wire._attr(0x23, b"job-state", (9).to_bytes(4, "big"))
+                    + ipp_wire._attr(0x36, b"job-name", raw) + b"\x03")
+
+        session = FakeSession(FakeResponse(reply(b"ha-samsung-token")))
+        client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+        self.assertEqual(await client.status(42, "ha-samsung-token"), "completed")
+        self.assertEqual(await client.submit(b"%PDF-1.4", "ha-samsung-token"), (42, "accepted"))
+        session.response = FakeResponse(reply(b"different"))
+        with self.assertRaises(transport.HistoryLost):
+            await client.status(42, "ha-samsung-token")
+        with self.assertRaises(transport.SubmissionError):
+            await client.submit(b"%PDF-1.4", "ha-samsung-token")
+
     async def test_history_loss_and_transport_failure_log_categories(self):
         session = FakeSession(FakeResponse(ipp_reply(status=0x406)))
         client = transport.QueueClient(types.SimpleNamespace(session=session), "secret-host")

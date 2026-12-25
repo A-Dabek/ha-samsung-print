@@ -12,7 +12,7 @@ import aiohttp
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import normalize_host
-from .ipp_wire import build_job_request, build_print_job, build_printer_probe, decode_response
+from .ipp_wire import LocalizedText, build_job_request, build_print_job, build_printer_probe, decode_response
 
 MAX_RESPONSE_BYTES = 1024 * 1024
 CHUNK_BYTES = 64 * 1024
@@ -46,19 +46,25 @@ def _single(attributes: dict, name: str, *, required: bool = True):
     return values[0]
 
 
-def _job_evidence(response, name: str, tag: int, *, required: bool = True):
+def _job_evidence(response, name: str, tags: tuple[int, ...], *, required: bool = True, group=None):
     matches = [
-        (group.tag, value_tag, value)
-        for group in response.groups
+        (item, value_tag, value)
+        for item in response.groups
         for value_tag, value in zip(
-            group.value_tags.get(name, []), group.attributes.get(name, [])
+            item.value_tags.get(name, []), item.attributes.get(name, [])
         )
     ]
     if not matches and not required:
         return None
-    if len(matches) != 1 or matches[0][:2] != (2, tag):
+    if (len(matches) != 1 or matches[0][0].tag != 2
+            or matches[0][1] not in tags
+            or group is not None and matches[0][0] is not group):
         raise IppError(f"Invalid {name} evidence")
-    return matches[0][2]
+    return matches[0][0], matches[0][2]
+
+
+def _marker_text(value):
+    return value.text if isinstance(value, LocalizedText) else value
 
 
 def _state(value: object) -> str:
@@ -129,14 +135,16 @@ class QueueClient:
             ambiguous = response.status >= 0x0500 or response.status < 0x0400
             raise SubmissionError("Print request rejected", job_may_exist=ambiguous)
         try:
-            job_id = _job_evidence(response, "job-id", 0x21)
+            group, job_id = _job_evidence(response, "job-id", (0x21,))
             if type(job_id) is not int or not 1 <= job_id <= 2**31 - 1:
                 raise IppError("Invalid job ID")
-            value = _job_evidence(response, "job-state", 0x23, required=False)
+            evidence = _job_evidence(response, "job-state", (0x23,), required=False, group=group)
+            value = evidence[1] if evidence is not None else None
             state = "accepted" if value is None else _state(value)
             if state in ("canceled", "aborted", "completed"):
                 state = "accepted"
-            returned_marker = _job_evidence(response, "job-name", 0x42, required=False)
+            evidence = _job_evidence(response, "job-name", (0x42, 0x36), required=False, group=group)
+            returned_marker = _marker_text(evidence[1]) if evidence is not None else None
             if returned_marker is not None and returned_marker != marker:
                 raise IppError("IPP job marker mismatch")
         except IppError as exc:
@@ -152,16 +160,18 @@ class QueueClient:
             raise HistoryLost("IPP job no longer exists")
         if response.status not in (0, 1, 2):
             raise IppError("IPP job status unavailable")
-        returned_id = _job_evidence(response, "job-id", 0x21)
+        group, returned_id = _job_evidence(response, "job-id", (0x21,))
         if type(returned_id) is not int or returned_id != job_id:
             raise IppError("IPP job ID mismatch")
-        returned_marker = _job_evidence(response, "job-name", 0x42)
+        _, returned_marker = _job_evidence(response, "job-name", (0x42, 0x36), group=group)
+        returned_marker = _marker_text(returned_marker)
         if type(returned_marker) is not str:
             raise IppError("IPP job marker unavailable")
         if returned_marker != marker:
             _LOGGER.debug("Job history lost: marker mismatch")
             raise HistoryLost("IPP job has been replaced")
-        return _state(_job_evidence(response, "job-state", 0x23))
+        _, state = _job_evidence(response, "job-state", (0x23,), group=group)
+        return _state(state)
 
     async def cancel(self, job_id: int) -> None:
         response = await self._post(
@@ -169,7 +179,8 @@ class QueueClient:
         )
         if response.status not in (0, 1, 2):
             raise IppError("IPP cancel request rejected")
-        returned_id = _job_evidence(response, "job-id", 0x21, required=False)
+        evidence = _job_evidence(response, "job-id", (0x21,), required=False)
+        returned_id = evidence[1] if evidence is not None else None
         if returned_id is not None and (type(returned_id) is not int or returned_id != job_id):
             raise IppError("IPP cancel job ID mismatch")
 

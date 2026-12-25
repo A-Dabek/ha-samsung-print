@@ -53,7 +53,8 @@ class Runtime:
 
 def _error(message: str, status: int, job_may_exist: bool = False):
     return web.json_response(
-        {"message": message, "job_may_exist": job_may_exist}, status=status
+        {"message": message, "job_may_exist": job_may_exist}, status=status,
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -90,7 +91,10 @@ def _still_bound(request, runtime, job_id, job):
 
 
 def _success(job_id, job):
-    return web.json_response({"job_id": job_id, "state": job.state, "job_token": job.token})
+    return web.json_response(
+        {"job_id": job_id, "state": job.state, "job_token": job.token},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _marker(token):

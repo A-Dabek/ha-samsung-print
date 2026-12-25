@@ -19,7 +19,7 @@ def _attr(tag: int, name: bytes, value: bytes) -> bytes:
     )
 
 
-def _request(operation: int, printer_uri: str, extra: bytes = b"") -> bytes:
+def _request(operation: int, printer_uri: str, extra: bytes = b"", target: bytes = b"") -> bytes:
     return (
         b"\x02\x00"
         + operation.to_bytes(2, "big")
@@ -28,6 +28,7 @@ def _request(operation: int, printer_uri: str, extra: bytes = b"") -> bytes:
         + _attr(0x47, b"attributes-charset", b"utf-8")
         + _attr(0x48, b"attributes-natural-language", b"en")
         + _attr(0x45, b"printer-uri", printer_uri.encode())
+        + target
         + _attr(0x42, b"requesting-user-name", b"anonymous")
         + extra
         + b"\x03"
@@ -57,12 +58,13 @@ def build_job_request(operation: int, printer_uri: str, job_id: int) -> bytes:
         raise ValueError("unsupported job operation")
     if type(job_id) is not int or not 1 <= job_id <= 2**31 - 1:
         raise ValueError("invalid job ID")
-    extra = _attr(0x21, b"job-id", job_id.to_bytes(4, "big", signed=True))
+    target = _attr(0x21, b"job-id", job_id.to_bytes(4, "big", signed=True))
+    extra = b""
     if operation == 9:
         extra += _attr(0x44, b"requested-attributes", b"job-id")
         extra += _attr(0x44, b"", b"job-name")
         extra += _attr(0x44, b"", b"job-state")
-    return _request(operation, printer_uri, extra)
+    return _request(operation, printer_uri, extra, target)
 
 
 @dataclass(frozen=True)

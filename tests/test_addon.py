@@ -17,6 +17,25 @@ _ROUTES = (
 
 
 class StartupTests(unittest.TestCase):
+    def test_configured_temp_dir_exists_before_cups_validates_paths(self):
+        def validate(args, **_):
+            self.assertEqual(args[-1], "-t")
+            files = Path(args[args.index("-s") + 1])
+            directives = dict(line.split(maxsplit=1) for line in files.read_text().splitlines())
+            request_root = Path(directives["RequestRoot"])
+            temp_dir = Path(directives["TempDir"])
+            self.assertEqual(temp_dir.parent, request_root)
+            self.assertTrue(temp_dir.is_dir())
+            self.assertEqual(temp_dir.stat().st_mode & 0o777, 0o700)
+            return True
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(addon, "command", side_effect=validate) as check, \
+             patch.object(addon.subprocess, "Popen"), patch.object(addon.threading, "Thread"):
+            addon.Scheduler(Path(directory), "172.30.32.2", "172.30.32.1", "test",
+                            "test.local.hass.io")
+        check.assert_called_once()
+
     def test_config_error_reports_specific_failure_without_temporary_path(self):
         root = Path("/tmp/samsung-print-private")
         args = [

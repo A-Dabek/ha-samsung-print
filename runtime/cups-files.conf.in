@@ -7,8 +7,8 @@ ErrorLog stderr
 ServerBin /usr/lib/cups
 ServerRoot $root/etc
 CacheDir $root/cache
-RequestRoot $root/spool
-TempDir $root/spool/tmp
+RequestRoot $request_root
+TempDir $temp_dir
 StateDir $root/run
 ServerKeychain $root/tls
 CreateSelfSignedCerts No

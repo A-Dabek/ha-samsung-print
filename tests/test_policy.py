@@ -16,6 +16,8 @@ TOKENS = {
     "socket": "/tmp/private/run/cups.sock",
     "queue_path": QUEUE_PATH,
     "root": "/tmp/private",
+    "request_root": "/tmp/private/spool",
+    "temp_dir": "/tmp/private/spool/tmp",
     "job_ttl": JOB_TTL,
 }
 

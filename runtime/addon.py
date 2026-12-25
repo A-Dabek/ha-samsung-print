@@ -229,8 +229,13 @@ def control(socket_path, action):
 
 class Scheduler:
     def __init__(self, root, address, gateway, hostname, fqdn):
-        for directory in ("etc", "cache", "spool", "run", "tls"):
+        for directory in ("etc", "cache", "run", "tls"):
             (root / directory).mkdir()
+        request_root = root / "spool"
+        temp_dir = request_root / "tmp"
+        # CUPS first requires explicit paths to exist, then sets the spool modes.
+        request_root.mkdir(mode=0o700)
+        temp_dir.mkdir(mode=0o700)
         self.root = root
         self.socket = root / "run" / "cups.sock"
         self.ppd = root / "etc" / "ppd" / f"{QUEUE}.ppd"
@@ -238,7 +243,7 @@ class Scheduler:
         conf = root / "etc" / "cupsd.conf"
         tokens = dict(address=address, gateway=gateway, port=PORT, hostname=hostname,
                       fqdn=fqdn, socket=self.socket, queue_path=QUEUE_PATH, root=root,
-                      job_ttl=JOB_TTL)
+                      job_ttl=JOB_TTL, request_root=request_root, temp_dir=temp_dir)
         for path in (conf, self.files_conf):
             template = Template((HERE / f"{path.name}.in").read_text())
             path.write_text(template.substitute(tokens))

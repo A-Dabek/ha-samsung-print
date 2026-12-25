@@ -34,6 +34,10 @@ class BackendTests(unittest.TestCase):
                 result = self.run_backend(final_type, 0, extra_argument)
                 self.assertEqual(result.returncode, 5)
                 self.assertFalse(result.stdout)
+                self.assertEqual(result.stderr, (
+                    b"WARNING: Samsung backend wrapper started.\n"
+                    b"WARNING: Samsung backend wrapper rejected input.\n"
+                ))
 
     def test_runs_backend_once_and_suppresses_retry_current(self):
         for backend_status, wrapper_status in ((0, 0), (7, 5)):
@@ -44,3 +48,7 @@ class BackendTests(unittest.TestCase):
                     result.stdout, b"ipp://192.168.1.2/ipp/print?contimeout=30\nUNIRAST-test"
                 )
                 self.assertNotIn(b"private.pdf", result.stderr)
+                self.assertIn(b"WARNING: Samsung backend wrapper started.\n", result.stderr)
+                marker = (b"success; print not confirmed." if backend_status == 0
+                          else b"nonzero.")
+                self.assertIn(marker, result.stderr)

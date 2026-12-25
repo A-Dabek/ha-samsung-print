@@ -175,6 +175,21 @@ class StartupTests(unittest.TestCase):
         self.assertIsNone(addon.job_log(b'E [date] [Job 1] Failed to open "private.pdf"'))
         self.assertEqual(addon.job_log(b'E [date] [Job 1] Job stopped due to filter errors: private.pdf'),
                          "Błąd filtra CUPS.")
+        for message in (b'Unable to start filter "private" - failed.',
+                        b"Unable to convert file 0 to printable format."):
+            self.assertEqual(addon.job_log(b"E [date] [Job 1] " + message), "Błąd filtra CUPS.")
+
+    def test_backend_markers_are_exact_and_private(self):
+        for marker in (
+            b"Samsung backend wrapper started.",
+            b"Samsung backend wrapper rejected input.",
+            b"Samsung backend returned nonzero.",
+            b"Samsung backend returned success; print not confirmed.",
+        ):
+            with self.subTest(marker=marker):
+                prefix = b"W [date] [Job 42] "
+                self.assertIsNotNone(addon.job_log(prefix + marker + b"\n"))
+                self.assertIsNone(addon.job_log(prefix + marker + b" private.pdf\n"))
 
     def test_job_expiry_does_not_replay_any_job(self):
         connection = Mock()

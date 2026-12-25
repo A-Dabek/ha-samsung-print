@@ -1,7 +1,9 @@
 #!/bin/sh
 # Only forward filtered Apple Raster over stdin. With no replayable filename,
 # the CUPS IPP backend's normal document submission is a streaming request.
+printf '%s\n' 'WARNING: Samsung backend wrapper started.' >&2
 if [ "$#" -ne 5 ] || [ "$FINAL_CONTENT_TYPE" != image/urf ]; then
+    printf '%s\n' 'WARNING: Samsung backend wrapper rejected input.' >&2
     exit 5 # CUPS_BACKEND_CANCEL
 fi
 
@@ -9,7 +11,11 @@ fi
 # non-directory makes that legacy, replayable path fail before upload.
 TMPDIR=/dev/null DEVICE_URI="${DEVICE_URI}?contimeout=30" /usr/lib/cups/ipp-backend "$@"
 status=$?
-[ "$status" -eq 0 ] && exit 0
+if [ "$status" -eq 0 ]; then
+    printf '%s\n' 'WARNING: Samsung backend returned success; print not confirmed.' >&2
+    exit 0
+fi
+printf '%s\n' 'WARNING: Samsung backend returned nonzero.' >&2
 # CUPS can otherwise honor BACKEND_RETRY_CURRENT even under abort-job.
 printf '%s\n' 'ERROR: Unable to add document to print job.' >&2
 exit 5

@@ -162,6 +162,12 @@ def report_config_failure(code, stderr, root):
 
 _JOB_LOG = re.compile(rb"^[EW] \[[^\]\r\n]+\] \[Job \d+\] (.*)")
 _LOG_CATEGORIES = {
+    b"Samsung backend wrapper started.": "Uruchomiono pośrednik backendu CUPS.",
+    b"Samsung backend wrapper rejected input.": "Pośrednik backendu CUPS odrzucił dane wejściowe.",
+    b"Samsung backend returned nonzero.": "Backend CUPS zakończył się błędem.",
+    b"Samsung backend returned success; print not confirmed.": (
+        "Backend CUPS zwrócił sukces; wydruk nie jest potwierdzony."
+    ),
     b"Unable to add document to print job.": "Nie potwierdzono wysłania dokumentu; sprawdź drukarkę.",
     b"The printer is not responding.": "Drukarka nie odpowiada.",
     b"The printer is unreachable at this time.": "Drukarka jest nieosiągalna.",
@@ -173,7 +179,10 @@ def job_log(line):
     if not match:
         return None
     message = match[1].rstrip(b"\r\n")
-    if message == b"Filter failed" or message.startswith(b"Job stopped due to filter errors"):
+    if (message == b"Filter failed"
+            or message.startswith((b"Job stopped due to filter errors",
+                                   b'Unable to start filter "'))
+            or re.fullmatch(rb"Unable to convert file \d+ to printable format\.", message)):
         return "Błąd filtra CUPS."
     return _LOG_CATEGORIES.get(message)
 

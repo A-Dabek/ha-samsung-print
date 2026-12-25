@@ -1,0 +1,12 @@
+{
+  "domain": "ha_samsung_ipp_print",
+  "name": "HA Samsung IPP Print",
+  "codeowners": ["@A-Dabek"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http"],
+  "documentation": "https://github.com/A-Dabek/ha-samsung-print",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/A-Dabek/ha-samsung-print/issues",
+  "version": "0.1.0"
+}

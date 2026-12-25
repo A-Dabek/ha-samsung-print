@@ -9,7 +9,7 @@ IPP Print card → Home Assistant Core → CUPS queue (Samsung) → IPP printer
 
 | Requirement | Supported setup |
 |---|---|
-| Home Assistant | Home Assistant OS on ARM64 (`aarch64`), including Home Assistant Blue |
+| Home Assistant | Home Assistant OS on ARM64 (`aarch64`), including Home Assistant Green and Blue |
 | Printer | IPP with Apple Raster (`image/urf`), reachable at a private IPv4 address |
 | Network | Trusted printer network; plain IPP is not encrypted |
 
@@ -21,10 +21,28 @@ IPP Print card → Home Assistant Core → CUPS queue (Samsung) → IPP printer
 4. Set `printer_uri` to the **physical printer's IPP URL**, for example `ipp://192.168.1.50/ipp/print`. Replace the IP address and path with the ones your printer uses. Turn on the printer, then start the app.
 5. Add a separate IPP Print entry: use the **hostname from the readiness log**, port `631`, path `/printers/Samsung`, and TLS off. Send a one-page PDF from the card and confirm that exactly one page prints.
 
-**Status:** local tests pass. The ARM64 build, live HAOS installation, and physical printing have not been verified. Keep your existing CUPS queue until the new setup passes acceptance testing.
+**Status:** A PDF physically printed through add-on `0.1.3` on Home Assistant Green with the existing IPP Print integration, but its card reported an unknown outcome and later attempts did not always print. Keep your existing CUPS queue until the new setup passes repeatable acceptance tests.
 
 ## Local checks
 
 Run `python3 -B -m unittest discover -s tests -v` and `sh -n runtime/ipp-once`. These checks do not start CUPS or send anything to a printer.
 
 Before switching from an existing CUPS queue, test a multi-page PDF and an interrupted print on HAOS. If delivery is uncertain, check the printer before submitting the job again.
+
+## Experimental: HA Samsung IPP Print integration
+
+This repository includes a separate, optional HA integration and dashboard card for this queue. The app above still runs CUPS; the integration runs inside Home Assistant Core. It does not replace `ipp_print` and does not discover printers. Its scope is one Samsung queue, PDF upload, job status and cancellation, for Home Assistant administrators only.
+
+Keep the working add-on installed; the preview does not require updating or reinstalling it. On a test instance, copy the complete `custom_components/ha_samsung_ipp_print/` directory to Home Assistant's `/config/custom_components/`, restart Core, then add **HA Samsung IPP Print** under **Settings → Devices & services**. Use the internal hostname from the app's readiness log.
+
+[![Configure HA Samsung IPP Print](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=ha_samsung_ipp_print)
+
+The button opens configuration; it does not install the integration. After configuration, add a manual dashboard card with type `custom:ha-samsung-ipp-print-card`. It accepts PDFs up to 7 MiB and tracks jobs temporarily. Test the card against an isolated queue before using a physical printer. For a physical test, send one non-sensitive one-page PDF once and record the paper output separately from the card status. The queue may discard a job before its final state can be read. An unknown outcome is not a failure or a success: check the printer and queue before sending again.
+
+The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom_components/ha_samsung_ipp_print/LICENSE.ipp-print). The preview is not offered through HACS and has not been tested on live Home Assistant.
+
+### Diagnose an uncertain job
+
+Before a controlled test, enable debug logging for **HA Samsung IPP Print** from its integration menu. After the test, disable debug logging and look for `custom_components.ha_samsung_ipp_print` in the Home Assistant Core logs. The integration logs submission and status changes, not document data. These logs cover **Core → CUPS**; they cannot confirm **CUPS → printer** or that paper came out. Check the physical printer and the queue before submitting again.
+
+Do not use the card's Cancel button after a queue restart or if you suspect job IDs have been reused. The integration checks the job identity before sending the cancellation, but CUPS does not combine those two steps in one operation.

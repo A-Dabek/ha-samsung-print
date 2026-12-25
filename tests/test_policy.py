@@ -84,7 +84,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_privacy_and_limits(self):
         expected = {
-            "Browsing": "No", "WebInterface": "No", "LogLevel": "warn",
+            "Browsing": "No", "WebInterface": "No", "LogLevel": "debug",
             "LogDebugHistory": "0", "PreserveJobFiles": "No",
             "PreserveJobHistory": "No", "MaxJobs": "2", "LimitRequestBody": "8388608",
             "MaxClients": "12", "MaxClientsPerHost": "6", "MaxCopies": "1",

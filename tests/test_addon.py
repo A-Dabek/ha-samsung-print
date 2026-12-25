@@ -1,4 +1,5 @@
 import ipaddress
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -190,6 +191,80 @@ class StartupTests(unittest.TestCase):
                 prefix = b"W [date] [Job 42] "
                 self.assertIsNotNone(addon.job_log(prefix + marker + b"\n"))
                 self.assertIsNone(addon.job_log(prefix + marker + b" private.pdf\n"))
+
+    def test_per_invocation_diagnostics_are_redacted_and_not_throttled(self):
+        def line(level, job, message):
+            return level + b" [date] [Job " + job + b"] " + message + b"\n"
+
+        start = b"Samsung backend wrapper started."
+        end = b"Samsung backend returned success; print not confirmed."
+        trace = b"".join((
+            line(b"W", b"1", start),
+            line(b"W", b"2", start),
+            line(b"D", b"2", b"Connecting to private-host:631"),
+            line(b"D", b"2", b"Create-Job: successful-ok (private)"),
+            line(b"W", b"1", end),
+            line(b"D", b"2", b"Send-Document: successful-ok (private.pdf)"),
+            line(b"W", b"2", end),
+            line(b"W", b"3", start),
+            line(b"D", b"3", b"Print-Job: client-error-not-possible (secret)"),
+            line(b"W", b"3", end),
+        ))
+        with patch.object(addon, "log") as log:
+            addon.scheduler_log(io.BytesIO(trace))
+        summaries = [call.args[0] for call in log.call_args_list
+                     if call.args[0].startswith("Diagnostyka backendu:")]
+        self.assertEqual(len(summaries), 3)
+        self.assertIn("dane początkowe=not observed; operacja=unavailable; status dokumentu=unavailable",
+                      summaries[0])
+        self.assertIn("dane początkowe=yes; operacja=send-document; status dokumentu=success",
+                      summaries[1])
+        self.assertIn("operacja=print-job; status dokumentu=error", summaries[2])
+        self.assertTrue(all("wynik zdalny=unavailable" in item for item in summaries))
+        self.assertNotIn("private", " ".join(summaries))
+        self.assertNotIn("secret", " ".join(summaries))
+
+    def test_create_only_and_untrusted_or_oversized_lines_are_unavailable(self):
+        start = b"W [date] [Job 1] Samsung backend wrapper started.\n"
+        end = b"W [date] [Job 1] Samsung backend returned success; print not confirmed.\n"
+        trace = (start + b"D [date] [Job 1] Create-Job: successful-ok (private)\n"
+                 + b"D [date] [Job 1] completed\n"
+                 + b"D [date] [Job 1] Print-Job: successful-ok (" + b"x" * 5000 + b")\n"
+                 + end)
+        with patch.object(addon, "log") as log:
+            addon.scheduler_log(io.BytesIO(trace))
+        summaries = [call.args[0] for call in log.call_args_list
+                     if call.args[0].startswith("Diagnostyka backendu:")]
+        self.assertEqual(len(summaries), 1)
+        self.assertIn("operacja=unavailable; status dokumentu=unavailable", summaries[0])
+
+    def test_trace_capacity_is_bounded_and_print_job_success_is_recognized(self):
+        trace = b"".join(
+            b"W [date] [Job %d] Samsung backend wrapper started.\n" % job
+            for job in range(addon._TRACE_LIMIT + 1)
+        )
+        trace += (b"D [date] [Job 16] Print-Job: "
+                  b"successful-ok-conflicting-attributes (private)\n"
+                  b"W [date] [Job 0] Samsung backend returned success; print not confirmed.\n"
+                  b"W [date] [Job 16] Samsung backend returned success; print not confirmed.\n")
+        with patch.object(addon, "log") as log:
+            addon.scheduler_log(io.BytesIO(trace))
+        summaries = [call.args[0] for call in log.call_args_list
+                     if call.args[0].startswith("Diagnostyka backendu:")]
+        self.assertEqual(len(summaries), 1)
+        self.assertIn("operacja=print-job; status dokumentu=success", summaries[0])
+
+    def test_config_preflight_does_not_publish_stderr(self):
+        def fail(args, **kwargs):
+            kwargs["on_failure"](1, b"private debug output")
+            return None
+
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(addon, "command", side_effect=fail), patch.object(addon, "log") as log:
+            with self.assertRaises(addon.StartupError):
+                addon.Scheduler(Path(directory), "172.30.32.2", "172.30.32.1", "test",
+                                "test.local.hass.io")
+        self.assertEqual([call.args[0] for call in log.call_args_list], ["cupsd -t: kod wyjścia 1."])
 
     def test_job_expiry_does_not_replay_any_job(self):
         connection = Mock()

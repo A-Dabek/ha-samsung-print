@@ -11,7 +11,7 @@ DefaultPaperSize None
 DefaultAuthType Basic
 DefaultPolicy bridge
 ErrorPolicy abort-job
-LogLevel warn
+LogLevel debug
 LogDebugHistory 0
 PreserveJobFiles No
 PreserveJobHistory No

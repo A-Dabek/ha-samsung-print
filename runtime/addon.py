@@ -161,6 +161,11 @@ def report_config_failure(code, stderr, root):
 
 
 _JOB_LOG = re.compile(rb"^[EW] \[[^\]\r\n]+\] \[Job \d+\] (.*)")
+_TRACE_LOG = re.compile(rb"^([DW]) \[[^\]\r\n]+\] \[Job (\d{1,10})\] (.*)\r?\n?$")
+_CONNECTING = re.compile(rb"Connecting to \S+:\d+")
+_DOCUMENT_REPLY = re.compile(rb"(Print-Job|Send-Document): ([a-z0-9-]+) \(.*\)")
+_TRACE_LIMIT = 16
+_TRACE_LINE_LIMIT = 4096
 _LOG_CATEGORIES = {
     b"Samsung backend wrapper started.": "Uruchomiono pośrednik backendu CUPS.",
     b"Samsung backend wrapper rejected input.": "Pośrednik backendu CUPS odrzucił dane wejściowe.",
@@ -190,7 +195,45 @@ def job_log(line):
 def scheduler_log(pipe):
     with pipe:
         last = {}
-        for line in pipe:
+        # CUPS combines filter and backend status; only fixed milestone shapes
+        # are projected and no line or job identifier leaves this drain.
+        traces = {}
+        while line := pipe.readline(_TRACE_LINE_LIMIT + 1):
+            if len(line) > _TRACE_LINE_LIMIT or not line.endswith(b"\n"):
+                while line and not line.endswith(b"\n"):
+                    line = pipe.readline(_TRACE_LINE_LIMIT + 1)
+                continue
+            match = _TRACE_LOG.fullmatch(line)
+            if match:
+                level, job, text = match.groups()
+                if level == b"W" and text == b"Samsung backend wrapper started.":
+                    if len(traces) >= _TRACE_LIMIT and job not in traces:
+                        traces.pop(next(iter(traces)))
+                    traces[job] = [False, "unavailable", "unavailable"]
+                elif job in traces:
+                    trace = traces[job]
+                    if level == b"D" and _CONNECTING.fullmatch(text):
+                        trace[0] = True
+                    elif level == b"D" and (reply := _DOCUMENT_REPLY.fullmatch(text)):
+                        trace[1] = "print-job" if reply[1] == b"Print-Job" else "send-document"
+                        status = reply[2]
+                        if status in (b"successful-ok", b"successful-ok-ignored-or-substituted-attributes",
+                                      b"successful-ok-conflicting-attributes"):
+                            trace[2] = "success"
+                        elif status.startswith((b"client-error-", b"server-error-")):
+                            trace[2] = "error"
+                        else:
+                            trace[2] = "unavailable"
+                    elif level == b"W" and text in (
+                        b"Samsung backend wrapper rejected input.",
+                        b"Samsung backend returned nonzero.",
+                        b"Samsung backend returned success; print not confirmed.",
+                    ):
+                        observed = "yes" if trace[0] else "not observed"
+                        log(f"Diagnostyka backendu: dane początkowe={observed}; "
+                            f"operacja={trace[1]}; status dokumentu={trace[2]}; "
+                            "wynik zdalny=unavailable.")
+                        del traces[job]
             message = job_log(line)
             now = time.monotonic()
             if message and now - last.get(message, -POLL) >= POLL:
@@ -260,7 +303,7 @@ class Scheduler:
         self.env = {**os.environ, "LC_ALL": "C", "CUPS_SERVER": str(self.socket), "HOME": str(root)}
         args = ["/usr/sbin/cupsd", "-c", str(conf), "-s", str(self.files_conf)]
         if not command([*args, "-t"], env=self.env,
-                       on_failure=lambda code, stderr: report_config_failure(code, stderr, root)):
+                       on_failure=lambda code, _stderr: report_config_failure(code, b"", root)):
             raise StartupError("Konfiguracja CUPS nie przeszła cupsd -t.")
         wait(0)
         self.process = subprocess.Popen(

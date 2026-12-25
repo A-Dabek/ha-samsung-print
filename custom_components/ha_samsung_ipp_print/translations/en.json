@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to HA Samsung Print",
+        "description": "Enter the internal hostname shown when the app reports its queue is ready. Do not enter the address of the physical printer.",
+        "data": {"host": "App hostname"}
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not verify a reachable PDF queue at this hostname.",
+      "invalid_host": "Enter the app hostname ending in .local.hass.io, without a scheme or path."
+    },
+    "abort": {
+      "already_configured": "This integration is already configured.",
+      "already_in_progress": "Another setup flow is in progress.",
+      "single_instance_allowed": "Only one Samsung print queue is supported."
+    }
+  }
+}

@@ -29,6 +29,12 @@ Run `python3 -B -m unittest discover -s tests -v` and `sh -n runtime/ipp-once`. 
 
 Before switching from an existing CUPS queue, test a multi-page PDF and an interrupted print on HAOS. If delivery is uncertain, check the printer before submitting the job again.
 
+The add-on log reports elapsed time from the wrapper's start message to the
+first connection-attempt, last document-status and final wrapper messages.
+These are log observation times, not network timings or confirmation that the
+printer received or printed the document. Both wrapper messages are required
+for a summary; missing intermediate markers are reported as `unavailable`.
+
 ## Experimental: HA Samsung IPP Print integration
 
 This repository includes a separate, optional HA integration and dashboard card for this queue. The app above still runs CUPS; the integration runs inside Home Assistant Core. It does not replace `ipp_print` and does not discover printers. Its scope is one Samsung queue, PDF upload, job status and cancellation, for Home Assistant administrators only.

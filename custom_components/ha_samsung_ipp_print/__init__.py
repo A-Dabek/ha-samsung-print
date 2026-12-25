@@ -27,6 +27,7 @@ TERMINAL_STATES = frozenset(("canceled", "aborted", "completed"))
 class Job:
     token: str
     state: str
+    cancel_attempted: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -89,6 +90,25 @@ def _marker(token):
     return f"ha-samsung-{token}"
 
 
+async def _observe(request, runtime, job_id, job):
+    if not _still_bound(request, runtime, job_id, job):
+        return _error("Unknown job", 404)
+    if job.state in TERMINAL_STATES or job.state == "unknown":
+        return None
+    try:
+        state = await runtime.client.status(job_id, _marker(job.token))
+    except HistoryLost:
+        state = "unknown"
+    except IppError:
+        if not _still_bound(request, runtime, job_id, job):
+            return _error("Unknown job", 404)
+        return _error("Job status temporarily unavailable", 502)
+    if not _still_bound(request, runtime, job_id, job):
+        return _error("Unknown job", 404)
+    job.state = state
+    return None
+
+
 class PrintView(HomeAssistantView):
     url = f"{ROOT}/print"
     name = f"api:{DOMAIN}:print"
@@ -121,10 +141,14 @@ class PrintView(HomeAssistantView):
                 return _error("Invalid or incomplete upload", 400)
             if b"%PDF-" not in document[:1024]:
                 return _error("Expected a PDF file", 400)
+            if _runtime(request) is not runtime:
+                return _error("Printer is not configured", 503)
             token = secrets.token_hex(16)
             try:
                 job_id, state = await runtime.client.submit(bytes(document), _marker(token))
             except SubmissionError as exc:
+                if _runtime(request) is not runtime:
+                    return _error("Print result is unknown", 502, True)
                 return _error(
                     str(exc), 502 if exc.job_may_exist else 400, exc.job_may_exist
                 )
@@ -146,17 +170,9 @@ class JobView(HomeAssistantView):
             return _error("Unknown job", 404)
         runtime, parsed_id, job = binding
         async with job.lock:
-            if not _still_bound(request, runtime, parsed_id, job):
-                return _error("Unknown job", 404)
-            try:
-                state = await runtime.client.status(parsed_id, _marker(job.token))
-            except HistoryLost:
-                state = "unknown"
-            except IppError:
-                return _error("Job status temporarily unavailable", 502)
-            if not _still_bound(request, runtime, parsed_id, job):
-                return _error("Unknown job", 404)
-            job.state = state
+            error = await _observe(request, runtime, parsed_id, job)
+            if error is not None:
+                return error
             return _success(parsed_id, job)
 
 
@@ -171,26 +187,27 @@ class CancelView(HomeAssistantView):
             return _error("Unknown job", 404)
         runtime, parsed_id, job = binding
         async with job.lock:
-            if not _still_bound(request, runtime, parsed_id, job):
-                return _error("Unknown job", 404)
+            error = await _observe(request, runtime, parsed_id, job)
+            if error is not None:
+                return error
+            if job.state in TERMINAL_STATES or job.state == "unknown":
+                return _success(parsed_id, job)
+            if job.cancel_attempted:
+                return _error("Cancellation not confirmed", 502)
+            job.cancel_attempted = True
             try:
-                state = await runtime.client.status(parsed_id, _marker(job.token))
+                await runtime.client.cancel(parsed_id)
+            except IppError:
                 if not _still_bound(request, runtime, parsed_id, job):
                     return _error("Unknown job", 404)
-                if state not in TERMINAL_STATES:
-                    await runtime.client.cancel(parsed_id)
-                    if not _still_bound(request, runtime, parsed_id, job):
-                        return _error("Unknown job", 404)
-                    state = await runtime.client.status(parsed_id, _marker(job.token))
-                    if state != "canceled":
-                        return _error("Cancellation not confirmed", 502)
-            except HistoryLost:
-                state = "unknown"
-            except IppError:
                 return _error("Cancellation not confirmed", 502)
             if not _still_bound(request, runtime, parsed_id, job):
                 return _error("Unknown job", 404)
-            job.state = state
+            error = await _observe(request, runtime, parsed_id, job)
+            if error is not None:
+                return error
+            if job.state not in TERMINAL_STATES and job.state != "unknown":
+                return _error("Cancellation not confirmed", 502)
             return _success(parsed_id, job)
 
 

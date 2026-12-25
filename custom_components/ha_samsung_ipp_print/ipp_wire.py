@@ -88,6 +88,7 @@ class UnknownValue:
 class AttributeGroup:
     tag: int
     attributes: dict[str, list]
+    value_tags: dict[str, list[int]]
 
 
 @dataclass
@@ -226,7 +227,7 @@ def decode_response(data: bytes) -> IppResponse:
         if tag < 0x10:
             if not tag or len(groups) >= 128:
                 raise ValueError("invalid or too many IPP groups")
-            group = AttributeGroup(tag, {})
+            group = AttributeGroup(tag, {}, {})
             groups.append(group)
             current = None
             continue
@@ -237,4 +238,5 @@ def decode_response(data: bytes) -> IppResponse:
         if current is None:
             raise ValueError("IPP value without an attribute name")
         group.attributes.setdefault(current, []).append(value)
+        group.value_tags.setdefault(current, []).append(tag)
     raise ValueError("IPP response missing end-of-attributes")

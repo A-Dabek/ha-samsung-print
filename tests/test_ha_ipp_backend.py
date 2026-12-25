@@ -323,6 +323,46 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(body["job_may_exist"])
         self.assertFalse(self.runtime.lock.locked())
 
+    async def test_unload_during_upload_prevents_dispatch(self):
+        request = FakeRequest(self.runtime)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def delayed_multipart():
+            started.set()
+            await release.wait()
+            return FakeReader(request.data)
+
+        request.multipart = delayed_multipart
+        pending = asyncio.create_task(backend.PrintView().post(request))
+        await started.wait()
+        request.app["hass"].data[backend.DOMAIN].pop("runtime")
+        release.set()
+        self.assertEqual((await pending)[0], 503)
+        self.assertEqual(self.client.submissions, [])
+
+    async def test_terminal_observation_survives_history_loss(self):
+        request = FakeRequest(self.runtime)
+        _, accepted = await backend.PrintView().post(request)
+        request.headers[backend.TOKEN_HEADER] = accepted["job_token"]
+        self.client.state = "completed"
+        self.assertEqual((await backend.JobView().get(request, "42"))[1]["state"], "completed")
+        self.client.status_error = transport.HistoryLost("gone")
+        self.assertEqual((await backend.JobView().get(request, "42"))[1]["state"], "completed")
+
+    async def test_cancel_readback_can_report_completion(self):
+        request = FakeRequest(self.runtime)
+        _, accepted = await backend.PrintView().post(request)
+        request.headers[backend.TOKEN_HEADER] = accepted["job_token"]
+
+        async def completed(job_id):
+            self.client.cancel_calls.append(job_id)
+            self.client.state = "completed"
+
+        self.client.cancel = completed
+        self.assertEqual((await backend.CancelView().post(request, "42"))[1]["state"], "completed")
+        self.assertEqual(self.client.cancel_calls, [42])
+
 
 class FakeResponse:
     def __init__(self, data, status=200):
@@ -478,4 +518,18 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         client = transport.QueueClient(
             types.SimpleNamespace(session=FakeSession(FakeResponse(data))), "addon.local.hass.io"
         )
-        self.assertEqual(await client.submit(b"%PDF-1.4", "ha-samsung-token"), (42, "unknown"))
+        self.assertEqual(await client.submit(b"%PDF-1.4", "ha-samsung-token"), (42, "accepted"))
+
+    async def test_submit_rejects_misplaced_and_wrongly_typed_job_evidence(self):
+        header = b"\x02\x00\x00\x00\x00\x00\x00\x01"
+        job_id = ipp_wire._attr(0x21, b"job-id", (42).to_bytes(4, "big"))
+        for data in (
+            header + b"\x01" + job_id + b"\x03",
+            header + b"\x02" + job_id + ipp_wire._attr(0x21, b"job-state", b"\x00\x00\x00\x03") + b"\x03",
+            header + b"\x02" + job_id + b"\x01" + job_id + b"\x03",
+        ):
+            session = FakeSession(FakeResponse(data))
+            client = transport.QueueClient(types.SimpleNamespace(session=session), "addon.local.hass.io")
+            with self.assertRaises(transport.SubmissionError):
+                await client.submit(b"%PDF-1.4", "ha-samsung-token")
+            self.assertEqual(len(session.requests), 1)

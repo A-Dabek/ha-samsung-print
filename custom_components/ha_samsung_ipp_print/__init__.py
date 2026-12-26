@@ -14,7 +14,7 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig, require_admin
 
 from .const import CONF_HOST, DOMAIN, MAX_PDF_BYTES, normalize_host
-from .prepare import PrepareView
+from .prepare import OptionsView, PrepareView, PreviewView
 from .transport import HistoryLost, IppError, QueueClient, SubmissionError
 
 STATIC_URL = f"/{DOMAIN}/card.js"
@@ -247,11 +247,16 @@ async def async_setup(hass, config):
     hass.data.setdefault(DOMAIN, {}).setdefault("submission_lock", asyncio.Lock())
     hass.data[DOMAIN].setdefault("preparation_lock", asyncio.Lock())
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "static" / "card.js"), False)]
+        [
+            StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "static" / "card.js"), False),
+            StaticPathConfig(f"/{DOMAIN}/image-pdf.js", str(Path(__file__).parent / "static" / "image-pdf.js"), False),
+        ]
     )
     add_extra_js_url(hass, STATIC_URL)
     hass.http.register_view(PrintView)
     hass.http.register_view(PrepareView)
+    hass.http.register_view(PreviewView)
+    hass.http.register_view(OptionsView)
     hass.http.register_view(JobView)
     hass.http.register_view(CancelView)
     return True

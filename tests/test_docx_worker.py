@@ -38,6 +38,30 @@ class DocumentWorkerTests(unittest.TestCase):
             with self.assertRaisesRegex(worker.PreparationError, "^Document preparation is unavailable$"):
                 worker.convert_docx(b"private document contents")
 
+    def test_child_failure_logs_only_the_failed_stage(self):
+        sandbox = types.SimpleNamespace(confine=lambda root: None)
+        docx = types.SimpleNamespace(validate_docx=lambda path: None)
+
+        def run(args, **kwargs):
+            if args[0] == worker.WRITER:
+                Path(args[-1]).with_suffix(".pdf").write_bytes(b"%PDF-test")
+            else:
+                raise OSError("private pdf metadata")
+
+        with patch.dict(sys.modules, {"worker_sandbox": sandbox, "docx": docx}), \
+                patch.object(worker, "_run_isolated", side_effect=lambda root, *_: worker._convert_child(root)), \
+                patch.object(worker.subprocess, "run", side_effect=run):
+            for name in ("pdfinfo", "writer", "validation", "confinement"):
+                if name == "writer":
+                    worker.subprocess.run.side_effect = OSError("private path")
+                elif name == "validation":
+                    docx.validate_docx = unittest.mock.Mock(side_effect=ValueError("private XML"))
+                elif name == "confinement":
+                    sandbox.confine = unittest.mock.Mock(side_effect=OSError("private directory"))
+                with self.assertLogs("worker", level="WARNING") as logs, self.assertRaises(worker.PreparationError):
+                    worker.convert_docx(b"private document")
+                self.assertEqual(logs.output, [f"WARNING:worker:prepare: {name}"])
+
     def test_only_named_pdf_survives_temporary_work_directory(self):
         locations = []
 

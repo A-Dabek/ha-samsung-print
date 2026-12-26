@@ -1,22 +1,27 @@
 """Local, disposable Office conversion. This module cannot submit a print job."""
 
+from enum import IntEnum
+import logging
 import os
 from pathlib import Path
 import pwd
 import re
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 
-from prepare_protocol import MAX_DOCUMENT_BYTES
+from prepare_protocol import MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_PREVIEW_BYTES, PNG_SIGNATURE
 
-MAX_PAGES = 100
 WORKER_TIMEOUT = 35
 WRITER = "/usr/bin/soffice"
 PDFINFO = "/usr/bin/pdfinfo"
+PDFTOPPM = "/usr/bin/pdftoppm"
+MAX_PREVIEW_EDGE = 1280
 _PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
   <item oor:path="/org.openoffice.Office.Common/Security/Scripting">
@@ -27,8 +32,26 @@ _PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
+class Failure(IntEnum):
+    WORKER = 1
+    CONFINEMENT = 2
+    VALIDATION = 3
+    WRITER = 4
+    PDFINFO = 5
+    RENDER = 6
+    TIMEOUT = 7
+
+
 class PreparationError(Exception):
     """A fixed, safe failure suitable for reporting without document details."""
+
+    def __init__(self, message, code=Failure.WORKER):
+        super().__init__(message)
+        try:
+            reason = Failure(code)
+        except ValueError:
+            reason = Failure.WORKER
+        logging.getLogger(__name__).warning("prepare: %s", reason.name.lower())
 
 
 def _read_regular(path, maximum):
@@ -43,7 +66,7 @@ def _read_regular(path, maximum):
     return data
 
 
-def _run_isolated(root, account, stop):
+def _run_isolated(root, account, stop, operation="--docx"):
     env = {
         "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(root),
         "TMPDIR": str(root), "XDG_CACHE_HOME": str(root / "cache"),
@@ -51,7 +74,7 @@ def _run_isolated(root, account, stop):
         "SAL_USE_VCLPLUGIN": "svp",
     }
     proc = subprocess.Popen(
-        [sys.executable, "-B", str(Path(__file__).resolve()), "--docx"],
+        [sys.executable, "-B", str(Path(__file__).resolve()), operation],
         cwd=root, env=env, user=account.pw_uid, group=account.pw_gid, extra_groups=[],
         start_new_session=True, umask=0o077, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -88,10 +111,10 @@ def convert_docx(document: bytes, *, stop=None) -> bytes:
             os.chown(source, account.pw_uid, account.pw_gid)
             os.chown(root, account.pw_uid, account.pw_gid)
             code = _run_isolated(root, account, stop)
-            if code == 2:
-                raise PreparationError("Document preparation is unavailable")
+            if code == Failure.CONFINEMENT:
+                raise PreparationError("Document preparation is unavailable", code)
             if code:
-                raise PreparationError("DOCX could not be converted to PDF")
+                raise PreparationError("DOCX could not be converted to PDF", code)
             pdf = _read_regular(root / "input.pdf", MAX_DOCUMENT_BYTES)
             if not pdf.startswith(b"%PDF-"):
                 raise ValueError("Invalid worker PDF")
@@ -99,17 +122,157 @@ def convert_docx(document: bytes, *, stop=None) -> bytes:
     except PreparationError:
         raise
     except subprocess.TimeoutExpired:
-        raise PreparationError("Document preparation timed out") from None
+        raise PreparationError("Document preparation timed out", Failure.TIMEOUT) from None
     except (OSError, KeyError, ValueError):
         raise PreparationError("Document preparation is unavailable") from None
 
 
 def _validate_pdf_info(data):
-    pages = re.search(rb"(?m)^Pages:[ \t]+([1-9][0-9]{0,2})\r?$", data)
-    encrypted = re.search(rb"(?m)^Encrypted:[ \t]+no\r?$", data)
-    if not pages or not encrypted or int(pages[1]) > MAX_PAGES:
+    pages = re.findall(rb"(?m)^Pages:[ \t]*([^\r\n]*)\r?$", data)
+    encrypted = re.findall(rb"(?m)^Encrypted:[ \t]+([^\r\n]+)\r?$", data)
+    if (len(pages) != 1 or not re.fullmatch(rb"[1-9][0-9]{0,2}", pages[0])
+            or encrypted != [b"no"] or int(pages[0]) > MAX_PAGES):
         raise ValueError("Invalid document page count or protection")
-    return int(pages[1])
+    return int(pages[0])
+
+
+def _validate_png(data):
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("Invalid preview")
+    offset = 8
+    header = None
+    compressed = bytearray()
+    ended = False
+    while offset + 12 <= len(data):
+        size = int.from_bytes(data[offset:offset + 4], "big")
+        end = offset + 12 + size
+        if end > len(data):
+            raise ValueError("Invalid preview")
+        kind = data[offset + 4:offset + 8]
+        body = data[offset + 8:offset + 8 + size]
+        checksum = int.from_bytes(data[offset + 8 + size:end], "big")
+        if zlib.crc32(kind + body) != checksum:
+            raise ValueError("Invalid preview")
+        if offset == 8:
+            if kind != b"IHDR" or size != 13:
+                raise ValueError("Invalid preview")
+            width, height, depth, color, compression, filtering, interlace = struct.unpack(
+                ">IIBBBBB", body
+            )
+            if (not 0 < width <= MAX_PREVIEW_EDGE or not 0 < height <= MAX_PREVIEW_EDGE
+                    or (depth, color, compression, filtering, interlace) != (8, 2, 0, 0, 0)):
+                raise ValueError("Invalid preview")
+            header = (width, height)
+        elif kind == b"IHDR":
+            raise ValueError("Invalid preview")
+        elif kind == b"IDAT":
+            compressed.extend(body)
+        elif kind == b"IEND":
+            if size or end != len(data):
+                raise ValueError("Invalid preview")
+            ended = True
+            break
+        elif kind[0] & 32 == 0:
+            raise ValueError("Invalid preview")
+        offset = end
+    if not ended or not header or not compressed:
+        raise ValueError("Invalid preview")
+    width, height = header
+    row_size = width * 3 + 1
+    expected = row_size * height
+    decoder = zlib.decompressobj()
+    try:
+        pixels = decoder.decompress(compressed, expected + 1)
+    except zlib.error:
+        raise ValueError("Invalid preview") from None
+    if (len(pixels) != expected or not decoder.eof or decoder.unused_data
+            or decoder.unconsumed_tail
+            or any(pixels[row * row_size] > 4 for row in range(height))):
+        raise ValueError("Invalid preview")
+
+
+def _validate_png_header(data):
+    if (len(data) < 33 or not data.startswith(PNG_SIGNATURE)
+            or data[8:16] != b"\x00\x00\x00\rIHDR"):
+        raise ValueError("Invalid preview")
+    width, height, depth, color, compression, filtering, interlace = struct.unpack(
+        ">IIBBBBB", data[16:29]
+    )
+    if (not 0 < width <= MAX_PREVIEW_EDGE or not 0 < height <= MAX_PREVIEW_EDGE
+            or (depth, color, compression, filtering, interlace) != (8, 2, 0, 0, 0)
+            or zlib.crc32(data[12:29]) != int.from_bytes(data[29:33], "big")):
+        raise ValueError("Invalid preview")
+
+
+def render_preview(document: bytes, page: int, *, stop=None) -> tuple[bytes, int]:
+    if (not document or len(document) > MAX_DOCUMENT_BYTES
+            or not document.startswith(b"%PDF-")
+            or type(page) is not int or not 1 <= page <= MAX_PAGES):
+        raise PreparationError("Invalid preview request")
+    try:
+        account = pwd.getpwnam("samsung-docs")
+        with tempfile.TemporaryDirectory(prefix="samsung-preview-", dir="/tmp") as name:
+            root = Path(name)
+            source = root / "input.pdf"
+            source.write_bytes(document)
+            source.chmod(0o400)
+            os.chown(source, account.pw_uid, account.pw_gid)
+            (root / "page").write_text(str(page), encoding="ascii")
+            os.chown(root / "page", account.pw_uid, account.pw_gid)
+            os.chown(root, account.pw_uid, account.pw_gid)
+            code = _run_isolated(root, account, stop, "--preview")
+            if code == Failure.CONFINEMENT:
+                raise PreparationError("Document preview is unavailable", code)
+            if code:
+                raise PreparationError("Document could not be previewed", code)
+            count = _validate_pdf_info(_read_regular(root / "info", 16 * 1024))
+            if page > count:
+                raise ValueError("Invalid preview page")
+            png = _read_regular(root / "preview.png", MAX_PREVIEW_BYTES)
+            _validate_png_header(png)
+            return png, count
+    except PreparationError:
+        raise
+    except subprocess.TimeoutExpired:
+        raise PreparationError("Document preview timed out", Failure.TIMEOUT) from None
+    except (OSError, KeyError, ValueError):
+        raise PreparationError("Document preview is unavailable") from None
+
+
+def _preview_child(root):
+    from worker_sandbox import confine
+
+    try:
+        confine(root)
+    except (OSError, ValueError):
+        return Failure.CONFINEMENT
+    stage = Failure.VALIDATION
+    try:
+        page_data = _read_regular(root / "page", 3)
+        if not re.fullmatch(rb"[1-9][0-9]{0,2}", page_data):
+            return stage
+        page = int(page_data)
+        pdf = root / "input.pdf"
+        stage = Failure.PDFINFO
+        with (root / "info").open("xb") as output:
+            subprocess.run(
+                [PDFINFO, "-f", "1", "-l", "1", str(pdf)], check=True,
+                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+            )
+        count = _validate_pdf_info(_read_regular(root / "info", 16 * 1024))
+        if page > count:
+            return Failure.VALIDATION
+        stage = Failure.RENDER
+        subprocess.run(
+            [PDFTOPPM, "-f", str(page), "-l", str(page), "-singlefile", "-scale-to",
+             str(MAX_PREVIEW_EDGE), "-png", str(pdf), str(root / "preview")],
+            check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        _validate_png(_read_regular(root / "preview.png", MAX_PREVIEW_BYTES))
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return stage
 
 
 def _convert_child(root):
@@ -121,10 +284,12 @@ def _convert_child(root):
     try:
         confine(root)
     except (OSError, ValueError):
-        return 2
+        return Failure.CONFINEMENT
+    stage = Failure.VALIDATION
     try:
         source = root / "input.docx"
         validate_docx(source)
+        stage = Failure.WRITER
         profile = root / "profile"
         (profile / "user").mkdir(parents=True)
         (profile / "user" / "registrymodifications.xcu").write_text(_PROFILE, encoding="utf-8")
@@ -136,7 +301,8 @@ def _convert_child(root):
         )
         pdf = root / "input.pdf"
         if not _read_regular(pdf, MAX_DOCUMENT_BYTES).startswith(b"%PDF-"):
-            return 1
+            return stage
+        stage = Failure.PDFINFO
         info = root / "info"
         with info.open("xb") as output:
             subprocess.run(
@@ -146,8 +312,12 @@ def _convert_child(root):
         _validate_pdf_info(_read_regular(info, 16 * 1024))
         return 0
     except (OSError, ValueError, subprocess.SubprocessError):
-        return 1
+        return stage
 
 
 if __name__ == "__main__":
-    sys.exit(_convert_child(Path.cwd()) if sys.argv[1:] == ["--docx"] else 2)
+    if sys.argv[1:] == ["--docx"]:
+        sys.exit(_convert_child(Path.cwd()))
+    if sys.argv[1:] == ["--preview"]:
+        sys.exit(_preview_child(Path.cwd()))
+    sys.exit(Failure.WORKER)

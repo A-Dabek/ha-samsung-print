@@ -53,6 +53,15 @@ def build_printer_probe(printer_uri: str) -> bytes:
     )
 
 
+def build_media_probe(printer_uri: str) -> bytes:
+    names = (b"media-default", b"media-supported", b"sides-default", b"sides-supported")
+    extra = b"".join(
+        _attr(0x44, b"requested-attributes" if index == 0 else b"", name)
+        for index, name in enumerate(names)
+    )
+    return _request(0x000B, printer_uri, extra)
+
+
 def build_job_request(operation: int, printer_uri: str, job_id: int) -> bytes:
     if operation not in (0x0008, 0x0009):
         raise ValueError("unsupported job operation")

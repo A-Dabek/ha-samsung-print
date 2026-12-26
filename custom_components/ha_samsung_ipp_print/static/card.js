@@ -7,9 +7,18 @@ const MAX_STATUS_FAILURES = 3;
 const MAX_DOCUMENT_BYTES = 7 * 1024 * 1024;
 const PDF_TYPE = "application/pdf";
 const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const JPEG_TYPE = "image/jpeg";
+const PNG_TYPE = "image/png";
+const PAGE_HEADER = "X-HA-Samsung-Page";
+const PAGE_COUNT_HEADER = "X-HA-Samsung-Page-Count";
+const MAX_PREVIEW_BYTES = 6 * 1024 * 1024;
+const MAX_PREVIEW_PAGES = 100;
+const PREVIEW_ERROR = "Preview unavailable. This did not send a print job.";
+const FILE_LIMIT_NOTE = "PDF, DOCX, JPEG or PNG · maximum 7 MiB";
+const SELECT_FORMAT_NOTE = "Select a PDF, DOCX, JPEG or PNG file.";
 const INITIAL_NOTE = "Select a document to get started.";
 // Allow for Core's upload/IPP deadlines and frontend overhead.
-const REQUEST_TIMEOUT = { prepare: 85_000, print: 185_000, poll: 15_000, cancel: 45_000 };
+const REQUEST_TIMEOUT = { prepare: 85_000, preview: 75_000, options: 18_000, print: 185_000, poll: 15_000, cancel: 45_000 };
 const MESSAGES = {
   accepted: "Accepted by the queue; checking the job.",
   queued: "Accepted by the queue.",
@@ -22,7 +31,7 @@ const MESSAGES = {
 };
 const POLISH = {
   "Document printing": "Drukowanie dokumentów", "Document": "Dokument",
-  "No file selected": "Nie wybrano pliku", "PDF or DOCX · maximum 7 MiB": "PDF lub DOCX · maks. 7 MiB",
+  "No file selected": "Nie wybrano pliku", [FILE_LIMIT_NOTE]: "PDF, DOCX, JPEG lub PNG · maks. 7 MiB",
   "maximum 7 MiB": "maks. 7 MiB", "Print PDF": "Drukuj PDF",
   "Cancel job": "Anuluj zadanie", "Check status": "Sprawdź status",
   "I checked the printer": "Drukarka sprawdzona", "Job details": "Szczegóły zadania",
@@ -37,9 +46,24 @@ const POLISH = {
   "DOCX converted to PDF. Ready to send.": "Przekonwertowano DOCX do PDF-u. Możesz wysłać dokument.",
   "DOCX conversion is unavailable. You can still print a PDF.": "Konwersja DOCX jest niedostępna. Nadal możesz wydrukować PDF.",
   "DOCX could not be converted to PDF.": "Nie udało się przekonwertować DOCX do PDF-u.",
-  "Conversion is busy. Wait a moment and select the file again.": "Konwerter jest zajęty. Odczekaj chwilę i wybierz plik ponownie.",
+  "Conversion is busy. Wait a moment and retry.": "Konwerter jest zajęty. Odczekaj chwilę i ponów konwersję.",
+  "Retry conversion": "Ponów konwersję",
   "The DOCX or resulting PDF exceeds 7 MiB.": "DOCX lub wynikowy PDF przekracza 7 MiB.",
-  "Select a PDF or DOCX file.": "Wybierz plik PDF lub DOCX.",
+  [SELECT_FORMAT_NOTE]: "Wybierz plik PDF, DOCX, JPEG lub PNG.",
+  "Preparing image…": "Przygotowywanie obrazu…",
+  "Preview": "Podgląd", "Close preview": "Zamknij podgląd", "Previous page": "Poprzednia strona", "Next page": "Następna strona",
+  "Page preview": "Podgląd strony",
+  "Check paper defaults": "Sprawdź ustawienia papieru",
+  "Reading paper defaults…": "Odczytywanie ustawień papieru…",
+  "Paper defaults unavailable. Printing is unchanged.": "Nie udało się odczytać ustawień papieru. Drukowanie działa bez zmian.",
+  "Paper format": "Format papieru", "One-sided": "Jednostronnie",
+  "No matching defaults reported by the queue and printer.": "Kolejka i drukarka nie zgłosiły zgodnych ustawień domyślnych.",
+  "Read-only; printing uses the queue defaults.": "Tylko do odczytu. Drukowanie używa ustawień domyślnych kolejki.",
+  "Rendering preview…": "Renderowanie podglądu…",
+  [PREVIEW_ERROR]: "Podgląd niedostępny. Nie wysłano zadania druku.",
+  "Retry preview": "Ponów podgląd",
+  "Image converted to PDF. Ready to send.": "Przekonwertowano obraz do PDF-u. Możesz wysłać dokument.",
+  "Image conversion failed. Select a valid JPEG or PNG up to 7 MiB and 16 megapixels.": "Nie udało się przekonwertować obrazu. Wybierz poprawny JPEG lub PNG do 7 MiB i 16 megapikseli.",
   "Sending PDF…": "Wysyłanie PDF-u…",
   "Sign in to Home Assistant again.": "Zaloguj się ponownie do Home Assistant.",
   "An administrator account is required to print.": "Do drukowania wymagane jest konto administratora.",
@@ -61,6 +85,8 @@ function documentType(file) {
   if (!file) return undefined;
   if (/\.docx$/i.test(file.name) || file.type === DOCX_TYPE) return DOCX_TYPE;
   if (/\.pdf$/i.test(file.name) || file.type === PDF_TYPE) return PDF_TYPE;
+  if (/\.jpe?g$/i.test(file.name) || file.type === JPEG_TYPE) return JPEG_TYPE;
+  if (/\.png$/i.test(file.name) || file.type === PNG_TYPE) return PNG_TYPE;
   return undefined;
 }
 
@@ -124,6 +150,11 @@ class SamsungIppPrintCard extends HTMLElement {
         dt { color: var(--secondary-text-color); font-size: .75rem; }
         dd { margin: 2px 0 0; overflow-wrap: anywhere; }
         [hidden] { display: none !important; }
+        .preview-panel { margin-top: 12px; min-width: 0; }
+        .preview-image { display: block; width: auto; max-width: 100%; max-height: 65vh; margin: 8px auto; }
+        .preview-note { margin: 0; color: var(--secondary-text-color); }
+        .paper-panel { margin-top: 12px; }
+        .paper-note { margin: 6px 0 0; overflow-wrap: anywhere; color: var(--secondary-text-color); font-size: .85rem; }
         @media (max-width: 470px) { .hero, form { padding-left: 16px; padding-right: 16px; } }
       </style>
       <ha-card>
@@ -139,15 +170,30 @@ class SamsungIppPrintCard extends HTMLElement {
           <label class="eyebrow" for="document" data-text="Document">Document</label>
           <div class="file-panel">
             <strong class="file-name">No file selected</strong>
-            <span class="file-meta">PDF or DOCX · maximum 7 MiB</span>
-            <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx" required>
+            <span class="file-meta">${FILE_LIMIT_NOTE}</span>
+            <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx,${JPEG_TYPE},.jpg,.jpeg,${PNG_TYPE},.png" required>
           </div>
           <div class="actions">
             <button type="submit" data-text="Print PDF">Print PDF</button>
+            <button type="button" class="preview-toggle" aria-controls="preview-panel" aria-expanded="false" data-text="Preview">Preview</button>
+            <button type="button" class="prepare-retry" data-text="Retry conversion" hidden>Retry conversion</button>
             <button type="button" class="cancel" data-text="Cancel job" hidden>Cancel job</button>
             <button type="button" class="recheck" data-text="Check status" hidden>Check status</button>
             <button type="button" class="acknowledge" data-text="I checked the printer" hidden>I checked the printer</button>
           </div>
+          <section id="preview-panel" class="preview-panel" hidden>
+            <p class="preview-note" role="status"></p>
+            <img class="preview-image" alt="" hidden>
+            <div class="actions">
+              <button type="button" class="preview-prev" data-text="Previous page" disabled>Previous page</button>
+              <button type="button" class="preview-next" data-text="Next page" disabled>Next page</button>
+              <button type="button" class="preview-retry" data-text="Retry preview" hidden>Retry preview</button>
+            </div>
+          </section>
+          <section class="paper-panel">
+            <button type="button" class="paper-check" data-text="Check paper defaults">Check paper defaults</button>
+            <p class="paper-note" role="status" hidden></p>
+          </section>
           <details hidden>
             <summary data-text="Job details">Job details</summary>
             <dl><div><dt data-text="Job number">Job number</dt><dd class="job-id"></dd></div><div><dt data-text="Status source">Status source</dt><dd data-text="CUPS queue">CUPS queue</dd></div></dl>
@@ -165,6 +211,16 @@ class SamsungIppPrintCard extends HTMLElement {
     this._fileMeta = this.shadowRoot.querySelector(".file-meta");
     this._details = this.shadowRoot.querySelector("details");
     this._jobNumber = this.shadowRoot.querySelector(".job-id");
+    this._previewToggle = this.shadowRoot.querySelector(".preview-toggle");
+    this._previewPanel = this.shadowRoot.querySelector(".preview-panel");
+    this._previewImage = this.shadowRoot.querySelector(".preview-image");
+    this._previewNote = this.shadowRoot.querySelector(".preview-note");
+    this._previewPrev = this.shadowRoot.querySelector(".preview-prev");
+    this._previewNext = this.shadowRoot.querySelector(".preview-next");
+    this._previewRetry = this.shadowRoot.querySelector(".preview-retry");
+    this._prepareRetry = this.shadowRoot.querySelector(".prepare-retry");
+    this._paperCheck = this.shadowRoot.querySelector(".paper-check");
+    this._paperNote = this.shadowRoot.querySelector(".paper-note");
     this._statusFailures = 0;
     this._pollGeneration = 0;
     this._statusParts = [INITIAL_NOTE];
@@ -174,6 +230,24 @@ class SamsungIppPrintCard extends HTMLElement {
       void this._submit();
     });
     this._cancel.addEventListener("click", () => void this._cancelJob());
+    this._paperCheck.addEventListener("click", () => void this._readPaperDefaults());
+    this._previewToggle.addEventListener("click", () => {
+      if (this._previewOpen) {
+        this._closePreview();
+        this._refreshControls();
+      }
+      else void this._showPreview(1);
+    });
+    this._previewPrev.addEventListener("click", () => {
+      if (!this._previewPrev.disabled) void this._showPreview(this._previewPage - 1);
+    });
+    this._previewNext.addEventListener("click", () => {
+      if (!this._previewNext.disabled) void this._showPreview(this._previewPage + 1);
+    });
+    this._previewRetry.addEventListener("click", () =>
+      this._previewRetry.hidden ? undefined : this._showPreview(this._previewRequestedPage));
+    this._prepareRetry.addEventListener("click", () =>
+      this._prepareRetry.hidden ? undefined : this._selectDocument());
     this._recheck.addEventListener("click", () => {
       this._statusFailures = 0;
       this._refreshControls();
@@ -218,6 +292,7 @@ class SamsungIppPrintCard extends HTMLElement {
 
   disconnectedCallback() {
     this._invalidatePoll();
+    this._cancelPaperRead();
     const unsent = this._input.files[0] && !this._busy;
     this._releaseDocument();
     if (unsent) {
@@ -229,7 +304,12 @@ class SamsungIppPrintCard extends HTMLElement {
   _refreshControls() {
     const active = ACTIVE.has(this._state);
     this._print.disabled = !this._hass || !!this._busy || active || !!this._uncertain || !this._printDocument();
+    this._previewToggle.disabled = this._print.disabled;
+    this._refreshPreview();
+    this._paperCheck.disabled = !this._hass || !!this._paperRequest || !!this._prepareRequest || !!this._previewRequest;
+    this._refreshPaperNote();
     this._input.disabled = !!this._busy || !!this._uncertain || active;
+    this._prepareRetry.hidden = this._input.disabled || !this._retrySource || this._retrySource !== this._input.files[0];
     this._cancel.hidden = !active || !!this._cancelAttempted;
     this._cancel.disabled = !!this._busy;
     this._recheck.hidden = !active || this._statusFailures < MAX_STATUS_FAILURES;
@@ -265,21 +345,25 @@ class SamsungIppPrintCard extends HTMLElement {
   _displayFile(file) {
     this._displayedFile = file ? { name: file.name, size: file.size, type: file.type } : undefined;
     this._fileName.textContent = file?.name || this._translate("No file selected");
-    this._fileMeta.textContent = Number.isFinite(file?.size)
-      ? `${documentType(file) === DOCX_TYPE ? "DOCX" : "PDF"} · ${(file.size / 1024).toLocaleString(this._language, { maximumFractionDigits: 1 })} KiB · ${this._translate("maximum 7 MiB")}`
-      : this._translate("PDF or DOCX · maximum 7 MiB");
+    const label = { [DOCX_TYPE]: "DOCX", [PDF_TYPE]: "PDF", [JPEG_TYPE]: "JPEG", [PNG_TYPE]: "PNG" }[documentType(file)];
+    this._fileMeta.textContent = label && Number.isFinite(file?.size)
+      ? `${label} · ${(file.size / 1024).toLocaleString(this._language, { maximumFractionDigits: 1 })} KiB · ${this._translate("maximum 7 MiB")}`
+      : this._translate(FILE_LIMIT_NOTE);
   }
 
   _printDocument() {
     const file = this._input.files[0];
     if (this._prepared?.source === file) return this._prepared?.pdf;
-    return documentType(file) === PDF_TYPE ? file : undefined;
+    return this._checkedPdf === file ? file : undefined;
   }
 
   _discardPreparation() {
+    this._closePreview();
     const pending = this._prepareRequest;
     this._prepareRequest = undefined;
     this._prepared = undefined;
+    this._checkedPdf = undefined;
+    this._retrySource = undefined;
     pending?.abort();
   }
 
@@ -288,43 +372,231 @@ class SamsungIppPrintCard extends HTMLElement {
     this._input.value = "";
   }
 
+  _refreshPreview() {
+    this._previewPanel.hidden = !this._previewOpen;
+    this._previewToggle.setAttribute("aria-expanded", String(!!this._previewOpen));
+    this._previewRetry.hidden = !this._previewOpen || this._previewMessage !== PREVIEW_ERROR;
+    this._setText(this._previewToggle, this._translate(this._previewOpen ? "Close preview" : "Preview"));
+    this._previewPrev.disabled = !this._previewReady || this._previewPage <= 1;
+    this._previewNext.disabled = !this._previewReady || this._previewPage >= this._previewCount;
+    const text = this._previewReady
+      ? `${this._language === "pl" ? "Strona" : "Page"} ${this._previewPage} / ${this._previewCount}`
+      : this._translate(this._previewMessage || "");
+    this._setText(this._previewNote, text);
+    this._previewImage.alt = this._previewUrl ? this._translate("Page preview") : "";
+  }
+
+  _refreshPaperNote() {
+    const output = this._paperDefaults;
+    let text = this._translate(this._paperMessage || "");
+    if (output) {
+      const { media_default: media, sides_default: sides } = output;
+      const size = media ? media.split("_")[1].toUpperCase() : "";
+      const parts = [size && `${this._translate("Paper format")}: ${size}`, sides && this._translate("One-sided")].filter(Boolean);
+      text = parts.length
+        ? `${parts.join(" · ")}. ${this._translate("Read-only; printing uses the queue defaults.")}`
+        : this._translate("No matching defaults reported by the queue and printer.");
+    }
+    this._paperNote.hidden = !text;
+    this._setText(this._paperNote, text);
+  }
+
+  _cancelPaperRead() {
+    const pending = this._paperRequest;
+    if (!pending) return;
+    this._paperRequest = undefined;
+    this._paperMessage = undefined;
+    pending.abort();
+    this._refreshControls();
+  }
+
+  async _readPaperDefaults() {
+    if (this._paperCheck.disabled) return;
+    const controller = new AbortController();
+    this._paperRequest = controller;
+    this._paperDefaults = undefined;
+    this._paperMessage = "Reading paper defaults…";
+    this._refreshControls();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.options);
+    try {
+      const response = await this._hass.fetchWithAuth(`${ROOT}/options`, {
+        signal: controller.signal, redirect: "error", cache: "no-store",
+      });
+      if (!response.ok) throw new Error("Paper settings unavailable");
+      const result = JSON.parse(await (await readBinary(response, "application/json", 4096)).text());
+      const media = result?.media_default, sides = result?.sides_default;
+      if (!(media === null || (typeof media === "string" && /^[a-z]+_[a-z0-9.-]+_[a-z0-9.x]+$/.test(media)))
+          || !(sides === null || sides === "one-sided")) throw new Error("Unexpected paper settings");
+      if (this._paperRequest !== controller) return;
+      controller.signal.throwIfAborted();
+      this._paperDefaults = { media_default: media, sides_default: sides };
+      this._paperMessage = undefined;
+    } catch {
+      if (this._paperRequest === controller) this._paperMessage = "Paper defaults unavailable. Printing is unchanged.";
+    } finally {
+      clearTimeout(timer);
+      if (this._paperRequest === controller) {
+        this._paperRequest = undefined;
+        this._refreshControls();
+      }
+    }
+  }
+
+  _clearPreviewImage() {
+    this._previewImage.onload = null;
+    this._previewImage.onerror = null;
+    if (this._previewUrl) URL.revokeObjectURL(this._previewUrl);
+    this._previewUrl = undefined;
+    this._previewReady = false;
+    this._previewImage.removeAttribute("src");
+    this._previewImage.hidden = true;
+  }
+
+  _closePreview() {
+    const pending = this._previewRequest;
+    this._previewRequest = undefined;
+    pending?.abort();
+    this._previewOpen = false;
+    this._previewMessage = undefined;
+    this._clearPreviewImage();
+    this._refreshPreview();
+  }
+
+  async _showPreview(page) {
+    const pdf = this._printDocument();
+    if (!pdf || this._print.disabled || !Number.isInteger(page) || page < 1 || page > MAX_PREVIEW_PAGES) return;
+    this._cancelPaperRead();
+    this._previewRequest?.abort();
+    const controller = new AbortController();
+    this._previewRequest = controller;
+    this._previewOpen = true;
+    this._previewRequestedPage = page;
+    this._clearPreviewImage();
+    this._previewMessage = "Rendering preview…";
+    this._refreshControls();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.preview);
+    try {
+      const response = await this._hass.fetchWithAuth(`${ROOT}/preview`, {
+        method: "POST", body: pdf, signal: controller.signal, redirect: "error", cache: "no-store",
+        headers: { "Content-Type": PDF_TYPE, [PAGE_HEADER]: String(page) },
+      });
+      if (!response.ok) throw new Error("Preview rejected");
+      const rawCount = response.headers.get(PAGE_COUNT_HEADER);
+      if (!/^[1-9]\d{0,2}$/.test(rawCount) || Number(rawCount) > MAX_PREVIEW_PAGES || Number(rawCount) < page) {
+        throw new Error("Invalid page count");
+      }
+      const png = await readBinary(response, PNG_TYPE, MAX_PREVIEW_BYTES);
+      const signature = new Uint8Array(await png.slice(0, 8).arrayBuffer());
+      if (signature.length !== 8 || ![137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => signature[i] === n)) {
+        throw new Error("Invalid preview image");
+      }
+      if (this._previewRequest !== controller || this._printDocument() !== pdf) return;
+      controller.signal.throwIfAborted();
+      const url = URL.createObjectURL(png);
+      this._previewImage.onload = () => {
+        if (this._previewImage.src !== url || !this._previewOpen || this._printDocument() !== pdf) return;
+        this._previewUrl = url;
+        this._previewReady = true;
+        this._previewImage.hidden = false;
+        this._previewCount = Number(rawCount);
+        this._previewPage = page;
+        this._refreshPreview();
+      };
+      this._previewImage.onerror = () => {
+        if (this._previewImage.src !== url) return;
+        this._clearPreviewImage();
+        this._previewMessage = PREVIEW_ERROR;
+        this._refreshPreview();
+      };
+      this._previewUrl = url;
+      this._previewImage.src = url;
+    } catch {
+      if (this._previewRequest === controller) this._previewMessage = PREVIEW_ERROR;
+    } finally {
+      clearTimeout(timer);
+      if (this._previewRequest === controller) {
+        this._previewRequest = undefined;
+        this._refreshControls();
+      }
+    }
+  }
+
+  async _prepareImage(file, signal) {
+    const { preparePrintImage } = await import("./image-pdf.js");
+    return preparePrintImage(file, { maximum: MAX_DOCUMENT_BYTES, signal });
+  }
+
   async _selectDocument() {
     if (this._input.disabled) {
       this._input.value = "";
       return;
     }
+    this._cancelPaperRead();
     this._discardPreparation();
     const file = this._input.files[0];
     this._clearJob();
     this._displayFile(file);
-    const type = documentType(file);
-    if (!file || type !== DOCX_TYPE) {
-      this._show(!file ? INITIAL_NOTE : type === PDF_TYPE
-        ? "PDF selected. Ready to send." : "Select a PDF or DOCX file.");
-      this._refreshControls();
-      return;
-    }
-    if (!file.size || file.size > MAX_DOCUMENT_BYTES || !this._hass) {
-      this._show(file.size > MAX_DOCUMENT_BYTES ? "The DOCX or resulting PDF exceeds 7 MiB."
-        : !this._hass ? "DOCX conversion is unavailable. You can still print a PDF."
-        : "DOCX could not be converted to PDF.");
+    let type = documentType(file);
+    let isImage = type === JPEG_TYPE || type === PNG_TYPE;
+    const imageError = "Image conversion failed. Select a valid JPEG or PNG up to 7 MiB and 16 megapixels.";
+    if (!file || !type) {
+      this._show(!file ? INITIAL_NOTE : SELECT_FORMAT_NOTE);
       this._refreshControls();
       return;
     }
     const controller = new AbortController();
     this._prepareRequest = controller;
-    this._show("Preparing DOCX…");
+    this._refreshControls();
+    try {
+      const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+      if (this._prepareRequest !== controller || controller.signal.aborted || this._input.files[0] !== file) return;
+      if (bytes[0] === 0xff && bytes[1] === 0xd8) type = JPEG_TYPE;
+      else if ([137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v)) type = PNG_TYPE;
+      isImage = type === JPEG_TYPE || type === PNG_TYPE;
+    } catch {
+      if (this._prepareRequest === controller) {
+        this._prepareRequest = undefined;
+        this._show(SELECT_FORMAT_NOTE);
+        this._refreshControls();
+      }
+      return;
+    }
+    if (type === PDF_TYPE) {
+      this._prepareRequest = undefined;
+      this._checkedPdf = file;
+      this._show("PDF selected. Ready to send.");
+      this._refreshControls();
+      return;
+    }
+    if (!file.size || file.size > MAX_DOCUMENT_BYTES || (!isImage && !this._hass)) {
+      this._prepareRequest = undefined;
+      this._show(isImage ? imageError : file.size > MAX_DOCUMENT_BYTES ? "The DOCX or resulting PDF exceeds 7 MiB."
+        : !this._hass ? "DOCX conversion is unavailable. You can still print a PDF."
+        : "DOCX could not be converted to PDF.");
+      this._refreshControls();
+      return;
+    }
+    this._show(isImage ? "Preparing image…" : "Preparing DOCX…");
     this._refreshControls();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.prepare);
-    let note = "DOCX could not be converted to PDF.";
+    let note = isImage ? imageError : "DOCX could not be converted to PDF.";
+    let retryable = false;
     try {
+      if (isImage) {
+        const pdf = await this._prepareImage(file, controller.signal);
+        if (this._prepareRequest !== controller || controller.signal.aborted || this._input.files[0] !== file) return;
+        this._prepared = { source: file, pdf };
+        note = "Image converted to PDF. Ready to send.";
+        return;
+      }
       const response = await this._hass.fetchWithAuth(`${ROOT}/prepare`, {
         method: "POST", body: file, signal: controller.signal, redirect: "error", cache: "no-store",
         headers: { "Content-Type": DOCX_TYPE },
       });
       if (!response.ok) {
         if (response.status === 413) note = "The DOCX or resulting PDF exceeds 7 MiB.";
-        if (response.status === 409) note = "Conversion is busy. Wait a moment and select the file again.";
+        retryable = response.status === 409 || response.status === 502;
+        if (response.status === 409) note = "Conversion is busy. Wait a moment and retry.";
         if (response.status === 404 || response.status === 503) {
           note = "DOCX conversion is unavailable. You can still print a PDF.";
         }
@@ -341,7 +613,13 @@ class SamsungIppPrintCard extends HTMLElement {
       clearTimeout(timer);
       if (this._prepareRequest === controller) {
         this._prepareRequest = undefined;
-        if (!this._prepared) this._input.value = "";
+        if (!this._prepared) {
+          if (retryable && this._input.files[0] === file) this._retrySource = file;
+          else {
+            this._input.value = "";
+            this._displayFile();
+          }
+        }
         this._show(note);
         this._refreshControls();
       }
@@ -412,6 +690,7 @@ class SamsungIppPrintCard extends HTMLElement {
     const file = this._input.files[0];
     const document = this._printDocument();
     if (!file || !document || this._print.disabled) return;
+    this._closePreview();
     this._displayFile(file);
     this._clearJob();
     this._busy = true;

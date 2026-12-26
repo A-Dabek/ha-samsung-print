@@ -49,6 +49,8 @@ The button opens configuration; it does not install the integration. After confi
 
 The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom_components/ha_samsung_ipp_print/LICENSE.ipp-print). HACS installation uses a custom repository, not a listing in the default catalog. This preview has not been tested on live Home Assistant.
 
+Planned extensions: [image files, print preview, paper sizes and M2020W options](docs/roadmap-drukowania.md) (Polish).
+
 ### Diagnose an uncertain job
 
 Before a controlled test, enable debug logging for **HA Samsung IPP Print** from its integration menu. After the test, disable debug logging and look for `custom_components.ha_samsung_ipp_print` in the Home Assistant Core logs. The integration logs submission and status changes, not document data. These logs cover **Core → CUPS**; they cannot confirm **CUPS → printer** or that paper came out. Check the physical printer and the queue before submitting again.

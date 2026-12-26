@@ -88,6 +88,7 @@ def load_backend():
     }
     for name in (
         "homeassistant",
+        "homeassistant.loader",
         "homeassistant.helpers",
         "homeassistant.helpers.aiohttp_client",
         "homeassistant.components",
@@ -101,6 +102,10 @@ def load_backend():
     modules["homeassistant.components.frontend"].add_extra_js_url = (
         lambda hass, url: hass.urls.append(url)
     )
+    async def get_integration(hass, domain):
+        return hass.integrations[domain]
+
+    modules["homeassistant.loader"].async_get_integration = get_integration
     http = modules["homeassistant.components.http"]
     http.HomeAssistantView = type("HomeAssistantView", (), {})
     http.StaticPathConfig = lambda *args: args
@@ -511,11 +516,16 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
             def register_view(self, view):
                 self.views.append(view)
 
-        hass = types.SimpleNamespace(data={}, urls=[], http=Http())
-        self.assertTrue(await backend.async_setup(hass, {}))
-        self.assertEqual(hass.urls, [backend.STATIC_URL])
-        self.assertEqual(hass.http.paths[0][0], backend.STATIC_URL)
-        self.assertEqual(len(hass.http.views), 6)
+        for version in ("1.2.3", "1.2.4"):
+            hass = types.SimpleNamespace(data={}, urls=[], http=Http(), integrations={
+                backend.DOMAIN: types.SimpleNamespace(version=version),
+            })
+            self.assertTrue(await backend.async_setup(hass, {}))
+            base = f"/{backend.DOMAIN}/{version}"
+            self.assertEqual(hass.urls, [f"{base}/card.js"])
+            self.assertEqual([path[0] for path in hass.http.paths],
+                             [hass.urls[0], f"{base}/image-pdf.js"])
+            self.assertEqual(len(hass.http.views), 6)
 
     async def test_reused_id_rejects_stale_token_and_unload(self):
         request = FakeRequest(self.runtime)

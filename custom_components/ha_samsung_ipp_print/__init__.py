@@ -12,12 +12,12 @@ import secrets
 from aiohttp import web
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig, require_admin
+from homeassistant.loader import async_get_integration
 
 from .const import CONF_HOST, DOMAIN, MAX_PDF_BYTES, normalize_host
 from .prepare import OptionsView, PrepareView, PreviewView
 from .transport import HistoryLost, IppError, QueueClient, SubmissionError
 
-STATIC_URL = f"/{DOMAIN}/card.js"
 ROOT = f"/api/{DOMAIN}"
 UPLOAD_TIMEOUT = 60
 MAX_JOBS = 128
@@ -246,13 +246,14 @@ class CancelView(HomeAssistantView):
 async def async_setup(hass, config):
     hass.data.setdefault(DOMAIN, {}).setdefault("submission_lock", asyncio.Lock())
     hass.data[DOMAIN].setdefault("preparation_lock", asyncio.Lock())
-    await hass.http.async_register_static_paths(
-        [
-            StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "static" / "card.js"), False),
-            StaticPathConfig(f"/{DOMAIN}/image-pdf.js", str(Path(__file__).parent / "static" / "image-pdf.js"), False),
-        ]
-    )
-    add_extra_js_url(hass, STATIC_URL)
+    # Keep the card and its relative image module in the same versioned directory.
+    integration = await async_get_integration(hass, DOMAIN)
+    base = f"/{DOMAIN}/{integration.version}"
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(f"{base}/{name}", str(Path(__file__).parent / "static" / name), False)
+        for name in ("card.js", "image-pdf.js")
+    ])
+    add_extra_js_url(hass, f"{base}/card.js")
     hass.http.register_view(PrintView)
     hass.http.register_view(PrepareView)
     hass.http.register_view(PreviewView)

@@ -25,13 +25,10 @@ with patch.dict(sys.modules, {"prepare_protocol": protocol}):
 
 class PrepareApiTests(unittest.TestCase):
     def setUp(self):
-        with patch.object(api, "PREPARE_PORT", 0):
-            self.server = api.PrepareServer(IPv4Address("127.0.0.1"), IPv4Address("127.0.0.1"))
-        self.thread = threading.Thread(target=self.server.serve_forever)
-        self.thread.start()
-
-    def tearDown(self):
-        api.close(self.server, self.thread)
+        with patch.object(api, "PREPARE_PORT", 0), patch("builtins.print") as log:
+            self.server, self.thread = api.start(IPv4Address("127.0.0.1"), IPv4Address("127.0.0.1"))
+        self.addCleanup(api.close, self.server, self.thread)
+        self.assertIn(f"listen port={self.server.socket.getsockname()[1]} ", log.call_args.args[0])
 
     def test_prepares_pdf_without_printing(self):
         worker = types.ModuleType("worker")

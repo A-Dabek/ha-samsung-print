@@ -213,11 +213,11 @@ class PrepareServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
 
 def start(address, gateway, options=lambda: {}):
+    fingerprint = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
     server = PrepareServer(address, gateway, options)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    fingerprint = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12]
-    print(f"prepare: listen port={server.server_port} api_sha256={fingerprint}", flush=True)
+    print(f"prepare: listen port={server.server_address[1]} api_sha256={fingerprint}", flush=True)
     return server, thread
 
 

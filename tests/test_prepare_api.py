@@ -1,5 +1,6 @@
 import http.client
 import importlib.util
+from ipaddress import IPv4Address
 from pathlib import Path
 import sys
 import threading
@@ -24,7 +25,7 @@ with patch.dict(sys.modules, {"prepare_protocol": protocol}):
 class PrepareApiTests(unittest.TestCase):
     def setUp(self):
         with patch.object(api, "PREPARE_PORT", 0):
-            self.server = api.PrepareServer("127.0.0.1", "127.0.0.1")
+            self.server = api.PrepareServer(IPv4Address("127.0.0.1"), IPv4Address("127.0.0.1"))
         self.thread = threading.Thread(target=self.server.serve_forever)
         self.thread.start()
 

@@ -106,12 +106,12 @@ class PrepareServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     request_queue_size = 1
 
     def __init__(self, address, gateway):
-        self.gateway = gateway
+        self.gateway = str(gateway)
         self.slot = threading.BoundedSemaphore(1)
         self.stopping = threading.Event()
         self.connection_lock = threading.Lock()
         self.connection = None
-        super().__init__((address, PREPARE_PORT), PrepareHandler)
+        super().__init__((str(address), PREPARE_PORT), PrepareHandler)
 
     def process_request(self, request, client_address):
         if client_address[0] != self.gateway or self.stopping.is_set() or not self.slot.acquire(blocking=False):

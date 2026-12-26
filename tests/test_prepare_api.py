@@ -101,3 +101,26 @@ class PrepareApiTests(unittest.TestCase):
             connection.request("POST", protocol.PREPARE_PATH, b"second", {"Content-Type": protocol.DOCX_TYPE})
             self.assertEqual(connection.getresponse().read(), b"%PDF-1.7\nsecond")
             connection.close()
+
+    def test_preview_uses_exact_pdf_bytes_and_validated_page(self):
+        worker = types.ModuleType("worker")
+        observed = []
+        png = protocol.PNG_SIGNATURE + b"preview"
+
+        def render(document, page, *, stop):
+            observed.append((document, page, stop.is_set()))
+            return png, 4
+
+        worker.render_preview = render
+        with patch.dict(sys.modules, {"worker": worker}):
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+            source = b"%PDF-1.7\ninput"
+            connection.request("POST", protocol.PREVIEW_PATH, source, {
+                "Content-Type": protocol.PDF_TYPE, protocol.PAGE_HEADER: "3",
+            })
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.read(), png)
+            self.assertEqual(response.getheader(protocol.PAGE_COUNT_HEADER), "4")
+            self.assertEqual(observed, [(source, 3, False)])
+            connection.close()

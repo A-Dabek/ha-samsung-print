@@ -5,7 +5,10 @@ import socketserver
 import threading
 import time
 
-from prepare_protocol import DOCX_TYPE, MAX_DOCUMENT_BYTES, PDF_TYPE, PREPARE_PATH, PREPARE_PORT
+from prepare_protocol import (
+    DOCX_TYPE, MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_PREVIEW_BYTES, PAGE_COUNT_HEADER, PAGE_HEADER,
+    PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT, PREVIEW_PATH, parse_page,
+)
 
 HEADER_LIMIT = 16384
 IO_TIMEOUT = 15
@@ -43,7 +46,8 @@ class PrepareHandler(socketserver.BaseRequestHandler):
             header, body = bytes(data).split(b"\r\n\r\n", 1)
             body = bytearray(body)
             lines = header.split(b"\r\n")
-            if lines[0] != f"POST {PREPARE_PATH} HTTP/1.1".encode():
+            preview = lines[0] == f"POST {PREVIEW_PATH} HTTP/1.1".encode()
+            if not preview and lines[0] != f"POST {PREPARE_PATH} HTTP/1.1".encode():
                 return
             headers = {}
             for line in lines[1:]:
@@ -54,9 +58,15 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                 if name in headers:
                     return
                 headers[name] = value.strip()
+            page = None
+            page_header = PAGE_HEADER.lower().encode()
+            if preview:
+                page = parse_page(headers.get(page_header, b"").decode("ascii"))
+            elif page_header in headers:
+                return
             length = headers.get(b"content-length", b"")
             if (not length.isdigit() or len(length) > 10
-                    or headers.get(b"content-type") != DOCX_TYPE.encode()
+                    or headers.get(b"content-type") != (PDF_TYPE if preview else DOCX_TYPE).encode()
                     or b"transfer-encoding" in headers or b"content-encoding" in headers):
                 return
             size = int(length)
@@ -72,28 +82,40 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                 body.extend(chunk)
             stop = RequestStop(self.server, self.request)
             try:
-                from worker import PreparationError, convert_docx
-
                 if stop.is_set():
                     return
-                pdf = convert_docx(bytes(body), stop=stop)
-                if not isinstance(pdf, bytes) or len(pdf) > MAX_DOCUMENT_BYTES or not pdf.startswith(b"%PDF-"):
-                    raise PreparationError()
+                if preview:
+                    from worker import render_preview
+
+                    result, count = render_preview(bytes(body), page, stop=stop)
+                    if (not isinstance(result, bytes) or len(result) > MAX_PREVIEW_BYTES
+                            or not result.startswith(PNG_SIGNATURE) or type(count) is not int
+                            or not page <= count <= MAX_PAGES):
+                        raise ValueError
+                else:
+                    from worker import convert_docx
+
+                    result = convert_docx(bytes(body), stop=stop)
+                    if (not isinstance(result, bytes) or len(result) > MAX_DOCUMENT_BYTES
+                            or not result.startswith(b"%PDF-")):
+                        raise ValueError
             except Exception:
                 if not stop.is_set():
                     self.respond(503, b'{"message":"Document preparation unavailable"}', b"application/json")
                 return
             if not stop.is_set():
-                self.respond(200, pdf, PDF_TYPE.encode())
+                page_count = f"{PAGE_COUNT_HEADER}: {count}\r\n".encode() if preview else b""
+                self.respond(200, result, (PNG_TYPE if preview else PDF_TYPE).encode(), page_count)
         except (OSError, ValueError):
             return
 
-    def respond(self, status, body, content_type):
+    def respond(self, status, body, content_type, extra_headers=b""):
         reason = b"OK" if status == 200 else b"Service Unavailable"
         header = (
             b"HTTP/1.1 " + str(status).encode() + b" " + reason + b"\r\n"
             + b"Content-Type: " + content_type + b"\r\n"
             + b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+            + extra_headers
             + b"Cache-Control: no-store\r\nConnection: close\r\n\r\n"
         )
         self.request.settimeout(IO_TIMEOUT)

@@ -9,7 +9,10 @@ from homeassistant.components.http import HomeAssistantView, require_admin
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
-from .prepare_protocol import DOCX_TYPE, MAX_DOCUMENT_BYTES, PDF_TYPE, PREPARE_PATH, PREPARE_PORT, TIMEOUT
+from .prepare_protocol import (
+    DOCX_TYPE, MAX_DOCUMENT_BYTES, MAX_PREVIEW_BYTES, PAGE_COUNT_HEADER, PAGE_HEADER,
+    PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT, PREVIEW_PATH, TIMEOUT, parse_page,
+)
 
 
 def error(message, status):
@@ -37,30 +40,44 @@ async def until_disconnected(request, operation):
                 await task
 
 
-async def fetch_pdf(session, host, document):
+async def fetch_prepared(session, host, document, page):
+    preview = page is not None
+    path = PREVIEW_PATH if preview else PREPARE_PATH
+    content_type = PNG_TYPE if preview else PDF_TYPE
+    headers = {"Content-Type": PDF_TYPE if preview else DOCX_TYPE}
+    if preview:
+        headers[PAGE_HEADER] = str(page)
     async with session.post(
-        f"http://{host}:{PREPARE_PORT}{PREPARE_PATH}",
+        f"http://{host}:{PREPARE_PORT}{path}",
         data=document,
-        headers={"Content-Type": DOCX_TYPE},
+        headers=headers,
         timeout=aiohttp.ClientTimeout(total=TIMEOUT),
         allow_redirects=False,
     ) as response:
-        if (response.status != 200 or response.headers.get("Content-Type") != PDF_TYPE
+        if (response.status != 200 or response.headers.get("Content-Type") != content_type
                 or response.headers.get("Content-Encoding")):
             raise ValueError
-        pdf = bytearray()
-        async for chunk in response.content.iter_chunked(65536):
-            pdf.extend(chunk)
-            if len(pdf) > MAX_DOCUMENT_BYTES:
+        result_headers = {"Cache-Control": "no-store"}
+        if preview:
+            count = parse_page(response.headers.get(PAGE_COUNT_HEADER))
+            if count < page:
                 raise ValueError
-        if not pdf.startswith(b"%PDF-"):
+            result_headers[PAGE_COUNT_HEADER] = str(count)
+        document_out = bytearray()
+        maximum = MAX_PREVIEW_BYTES if preview else MAX_DOCUMENT_BYTES
+        async for chunk in response.content.iter_chunked(65536):
+            document_out.extend(chunk)
+            if len(document_out) > maximum:
+                raise ValueError
+        if not document_out.startswith(PNG_SIGNATURE if preview else b"%PDF-"):
             raise ValueError
-        return bytes(pdf)
+        return web.Response(body=bytes(document_out), content_type=content_type, headers=result_headers)
 
 
 class PrepareView(HomeAssistantView):
     url = f"/api/{DOMAIN}/prepare"
     name = f"api:{DOMAIN}:prepare"
+    preview = False
 
     @require_admin
     async def post(self, request):
@@ -72,8 +89,19 @@ class PrepareView(HomeAssistantView):
         if lock.locked():
             return error("Preparation is busy", 409)
         async with lock:
-            if request.headers.get("Content-Type") != DOCX_TYPE or request.headers.get("Content-Encoding") or request.headers.get("Transfer-Encoding"):
+            request_type = PDF_TYPE if self.preview else DOCX_TYPE
+            if (request.headers.get("Content-Type") != request_type or request.headers.get("Content-Encoding")
+                    or request.headers.get("Transfer-Encoding")):
                 return error("Invalid document request", 400)
+            page = None
+            pages = request.headers.getall(PAGE_HEADER, [])
+            if pages or self.preview:
+                try:
+                    if not self.preview or len(pages) != 1:
+                        raise ValueError
+                    page = parse_page(pages[0])
+                except ValueError:
+                    return error("Invalid preview page", 400)
             lengths = request.headers.getall("Content-Length", [])
             if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal() or len(lengths[0]) > 10:
                 return error("Invalid document request", 400)
@@ -92,9 +120,15 @@ class PrepareView(HomeAssistantView):
                     if state.get("runtime") is not runtime:
                         return error("Printer is not configured", 503)
                     session = async_get_clientsession(request.app["hass"])
-                    pdf = await until_disconnected(request, fetch_pdf(session, runtime.host, bytes(document)))
+                    result = await until_disconnected(request, fetch_prepared(session, runtime.host, bytes(document), page))
                     if state.get("runtime") is not runtime:
                         return error("Printer is not configured", 503)
-                    return web.Response(body=pdf, content_type=PDF_TYPE, headers={"Cache-Control": "no-store"})
+                    return result
             except (aiohttp.ClientError, OSError, TimeoutError, ValueError):
                 return error("Document preparation unavailable", 502)
+
+
+class PreviewView(PrepareView):
+    url = f"/api/{DOMAIN}/preview"
+    name = f"api:{DOMAIN}:preview"
+    preview = True

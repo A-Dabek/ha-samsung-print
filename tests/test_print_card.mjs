@@ -21,6 +21,7 @@ async function makeCard(replies) {
   const cacheModes = [];
   const bodies = [];
   const uploads = [];
+  const revoked = [];
   const timers = new Map();
   let nextTimer = 0;
   let Card;
@@ -39,7 +40,9 @@ async function makeCard(replies) {
               assert.ok(present, `Missing element for ${selector}`);
               elements.set(selector, {
                 files: [],
-                addEventListener(name, callback) { this[`on${name}`] = callback; },
+                 addEventListener(name, callback) { this[`on${name}`] = callback; },
+                 setAttribute(name, value) { this[name] = value; },
+                 removeAttribute(name) { delete this[name]; },
                 focus() {},
                 set value(value) { if (value === "") this.files = []; },
               });
@@ -58,6 +61,10 @@ async function makeCard(replies) {
       }
     },
     Blob,
+    URL: {
+      createObjectURL: () => "blob:test-preview",
+      revokeObjectURL: (value) => revoked.push(value),
+    },
     FormData: class { append(...args) { uploads.push(args); } },
     customElements: {
       get() {},
@@ -89,9 +96,66 @@ async function makeCard(replies) {
   };
   elements.get("input").files = [new File(["%PDF-1.7\ntest"], "test.pdf", { type: "application/pdf" })];
   await card._selectDocument();
-  return { card, calls, headers, cacheModes, bodies, uploads, timers, elements,
+  return { card, calls, headers, cacheModes, bodies, uploads, revoked, timers, elements,
     status: () => elements.get(".status-note").textContent };
 }
+
+function previewResponse(count = 2) {
+  return new Response(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC", "base64"), {
+    headers: { "Content-Type": "image/png", "X-HA-Samsung-Page-Count": String(count) },
+  });
+}
+
+test("preview navigates one page at a time and prints exactly the previewed PDF only on submit", async () => {
+  const { card, calls, bodies, headers, uploads, revoked, elements } = await makeCard([
+    { response: previewResponse() }, { response: previewResponse() },
+    { status: 201, body: job(42, "queued") },
+  ]);
+  const pdf = card._printDocument();
+  await card._showPreview(1);
+  assert.equal(card._previewNext.disabled, true);
+  card._previewImage.onload();
+  assert.equal(card._previewNext.disabled, false);
+  assert.equal(elements.get(".preview-note").textContent, "Page 1 / 2");
+  await card._showPreview(2);
+  card._previewImage.onload();
+  assert.equal(card._previewNext.disabled, true);
+  assert.equal(elements.get(".preview-note").textContent, "Page 2 / 2");
+  assert.deepEqual(calls, Array(2).fill(["/api/ha_samsung_ipp_print/preview", "POST"]));
+  assert.deepEqual(bodies, [pdf, pdf]);
+  assert.deepEqual(headers.map((entry) => entry["X-HA-Samsung-Page"]), ["1", "2"]);
+  await card._submit();
+  assert.equal(uploads[0][1], pdf);
+  assert.deepEqual(revoked, ["blob:test-preview", "blob:test-preview"]);
+  assert.equal(card._previewPanel.hidden, true);
+});
+
+test("preview image failure keeps navigation disabled and can be retried", async () => {
+  const { card, calls } = await makeCard([{ response: previewResponse() }, { response: previewResponse() }]);
+  await card._showPreview(1);
+  card._previewImage.onerror();
+  assert.equal(card._previewNext.disabled, true);
+  assert.match(card._previewNote.textContent, /unavailable/i);
+  assert.equal(card._previewRetry.hidden, false);
+  await card._previewRetry.onclick();
+  card._previewImage.onload();
+  assert.equal(card._previewNext.disabled, false);
+  assert.equal(card._previewRetry.hidden, true);
+  assert.equal(calls.length, 2);
+});
+
+test("closing a pending preview ignores its late response and submits nothing", async () => {
+  let resolve;
+  const late = new Promise((done) => { resolve = done; });
+  const { card, calls } = await makeCard([late]);
+  const preview = card._showPreview(1);
+  card._closePreview();
+  resolve({ response: previewResponse() });
+  await preview;
+  assert.equal(card._previewUrl, undefined);
+  assert.equal(card._previewPanel.hidden, true);
+  assert.deepEqual(calls, [["/api/ha_samsung_ipp_print/preview", "POST"]]);
+});
 
 test("DOCX preparation only sends a canonical PDF on a separate explicit print", async () => {
   const pdf = "%PDF-1.7\nsample";
@@ -150,21 +214,32 @@ test("unavailable, malformed or oversized conversion cannot print", async () => 
   }
 });
 
-test("busy conversion allows the same DOCX to be selected again without resubmitting print", async () => {
+test("busy conversion after closing a preview retains DOCX for explicit retry without printing", async () => {
+  let finishPreview;
+  const pendingPreview = new Promise((resolve) => { finishPreview = resolve; });
   const { card, calls, status } = await makeCard([
+    pendingPreview,
     { status: 409 },
     { response: new Response("%PDF-1.7\nresult", { headers: { "Content-Type": "application/pdf" } }) },
   ]);
+  const preview = card._showPreview(1);
   const original = new File(["office"], "repeat.docx");
   card._input.files = [original];
   await card._selectDocument();
   assert.match(status(), /busy/i);
-  assert.equal(card._input.files.length, 0);
+  assert.equal(card._input.files[0], original);
+  assert.equal(card._prepareRetry.hidden, false);
   assert.equal(card._print.disabled, true);
-  card._input.files = [original];
-  await card._selectDocument();
+  finishPreview({ response: previewResponse() });
+  await preview;
+  assert.equal(card._previewPanel.hidden, true);
+  await card._prepareRetry.onclick();
   assert.equal(card._print.disabled, false);
-  assert.deepEqual(calls, Array(2).fill(["/api/ha_samsung_ipp_print/prepare", "POST"]));
+  assert.equal(card._prepareRetry.hidden, true);
+  assert.deepEqual(calls, [
+    ["/api/ha_samsung_ipp_print/preview", "POST"],
+    ...Array(2).fill(["/api/ha_samsung_ipp_print/prepare", "POST"]),
+  ]);
 });
 
 test("image bytes stay in the browser and only the prepared PDF is submitted", async () => {
@@ -275,7 +350,7 @@ test("status live region is atomic and unchanged hass updates do not rewrite it"
   const markup = card.shadowRoot.innerHTML;
   assert.equal((markup.match(/aria-live=/g) || []).length, 1);
   assert.match(markup, /aria-live="polite" aria-atomic="true"/);
-  assert.doesNotMatch(markup, /role="status"/);
+  assert.doesNotMatch(markup.split("</header>")[0], /role="status"/);
   const badge = elements.get(".status-label");
   let writes = 0;
   let text = badge.textContent;

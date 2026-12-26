@@ -23,7 +23,7 @@ RUN printf '%s\n' \
     && for executable in /usr/sbin/cupsd /usr/sbin/lpadmin /usr/sbin/cupsenable \
         /usr/sbin/cupsaccept /usr/sbin/cupsfilter /usr/bin/ipptool \
         /usr/lib/cups/backend/ipp /usr/lib/cups/filter/rastertopwg \
-        /usr/lib/cups/filter/pdftopdf /usr/bin/soffice /usr/bin/pdfinfo; do \
+        /usr/lib/cups/filter/pdftopdf /usr/bin/soffice /usr/bin/pdfinfo /usr/bin/pdftoppm; do \
         test -x "$executable" || { printf 'Missing required executable: %s\n' "$executable" >&2; exit 1; }; \
     done \
     && { test -x /usr/lib/cups/filter/gstoraster || test -x /usr/lib/cups/filter/pdftoraster \

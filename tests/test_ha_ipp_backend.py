@@ -165,6 +165,59 @@ class FakeRequest:
 
 
 class PrepareProxyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_admin_exact_bytes_and_response_limits(self):
+        runtime = types.SimpleNamespace(host="printer.local")
+        document = b"%PDF-1.7\nexact\x00document"
+        image = b"\x89PNG\r\n\x1a\nimage"
+        request = FakeRequest(runtime, data=document, admin=False)
+        request.transport = types.SimpleNamespace(is_closing=lambda: False)
+        hass = request.app["hass"]
+        hass.data[backend.DOMAIN]["preparation_lock"] = asyncio.Lock()
+
+        class Headers(dict):
+            def getall(self, name, default):
+                return [self[name]] if name in self else default
+
+        request.headers = Headers({"Content-Type": "application/pdf",
+                                   "Content-Length": str(len(document)),
+                                   "X-HA-Samsung-Page": "2"})
+
+        async def chunks(data):
+            yield data
+
+        request.content = types.SimpleNamespace(iter_chunked=lambda _: chunks(document))
+        calls = []
+        reply = {"body": image, "count": "3"}
+
+        class Reply:
+            async def __aenter__(self):
+                return types.SimpleNamespace(
+                    status=200, headers={"Content-Type": "image/png",
+                                         "X-HA-Samsung-Page-Count": reply["count"]},
+                    content=types.SimpleNamespace(iter_chunked=lambda _: chunks(reply["body"])),
+                )
+
+            async def __aexit__(self, *_):
+                pass
+
+        def post(url, **kwargs):
+            calls.append((url, kwargs))
+            return Reply()
+
+        hass.session = types.SimpleNamespace(post=post)
+        self.assertEqual((await backend.PreviewView().post(request))[0], 403)
+        self.assertEqual(calls, [])
+        request.admin = True
+        response = await backend.PreviewView().post(request)
+        self.assertEqual(response.body, image)
+        self.assertEqual(response.headers["X-HA-Samsung-Page-Count"], "3")
+        self.assertEqual(calls[0][1]["data"], document)
+        self.assertEqual(calls[0][1]["headers"]["X-HA-Samsung-Page"], "2")
+        for body, count in ((image, "1"), (image, "101"),
+                            (image + b"x" * (7 * 1024 * 1024), "3")):
+            reply.update(body=body, count=count)
+            self.assertEqual((await backend.PreviewView().post(request))[0], 502)
+
     async def test_only_admin_can_prepare_and_output_is_exact(self):
         prepare = backend.PrepareView
         runtime = types.SimpleNamespace(host="printer.local")
@@ -410,7 +463,7 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await backend.async_setup(hass, {}))
         self.assertEqual(hass.urls, [backend.STATIC_URL])
         self.assertEqual(hass.http.paths[0][0], backend.STATIC_URL)
-        self.assertEqual(len(hass.http.views), 4)
+        self.assertEqual(len(hass.http.views), 5)
 
     async def test_reused_id_rejects_stale_token_and_unload(self):
         request = FakeRequest(self.runtime)

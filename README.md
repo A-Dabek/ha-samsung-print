@@ -53,6 +53,8 @@ The DOCX feature requires a matching add-on image with the local converter. Sele
 
 Baseline single-scan JPEG and non-animated PNG stay in the browser. Progressive JPEG is not accepted. The card fits one image onto a portrait A4 page without cropping, flattens transparency on white, and sends only the resulting PDF when **Print PDF** is selected. Input is limited to 7 MiB, 16 megapixels and 8192 pixels on either side.
 
+**Preview** renders the selected page of exactly the PDF that **Print PDF** would send. It requires the matching add-on and does not create a CUPS job. The preview shows document layout, not the printer's physical margins; previews are limited to documents up to 100 pages and 7 MiB.
+
 Development order: [DOCX → JPEG/PNG → PDF preview → verified paper formats and options](docs/roadmap-drukowania.md) (Polish).
 
 ### Diagnose an uncertain job

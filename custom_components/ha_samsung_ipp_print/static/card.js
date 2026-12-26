@@ -9,11 +9,16 @@ const PDF_TYPE = "application/pdf";
 const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const JPEG_TYPE = "image/jpeg";
 const PNG_TYPE = "image/png";
+const PAGE_HEADER = "X-HA-Samsung-Page";
+const PAGE_COUNT_HEADER = "X-HA-Samsung-Page-Count";
+const MAX_PREVIEW_BYTES = 6 * 1024 * 1024;
+const MAX_PREVIEW_PAGES = 100;
+const PREVIEW_ERROR = "Preview unavailable. This did not send a print job.";
 const FILE_LIMIT_NOTE = "PDF, DOCX, JPEG or PNG · maximum 7 MiB";
 const SELECT_FORMAT_NOTE = "Select a PDF, DOCX, JPEG or PNG file.";
 const INITIAL_NOTE = "Select a document to get started.";
 // Allow for Core's upload/IPP deadlines and frontend overhead.
-const REQUEST_TIMEOUT = { prepare: 85_000, print: 185_000, poll: 15_000, cancel: 45_000 };
+const REQUEST_TIMEOUT = { prepare: 85_000, preview: 75_000, print: 185_000, poll: 15_000, cancel: 45_000 };
 const MESSAGES = {
   accepted: "Accepted by the queue; checking the job.",
   queued: "Accepted by the queue.",
@@ -41,10 +46,16 @@ const POLISH = {
   "DOCX converted to PDF. Ready to send.": "Przekonwertowano DOCX do PDF-u. Możesz wysłać dokument.",
   "DOCX conversion is unavailable. You can still print a PDF.": "Konwersja DOCX jest niedostępna. Nadal możesz wydrukować PDF.",
   "DOCX could not be converted to PDF.": "Nie udało się przekonwertować DOCX do PDF-u.",
-  "Conversion is busy. Wait a moment and select the file again.": "Konwerter jest zajęty. Odczekaj chwilę i wybierz plik ponownie.",
+  "Conversion is busy. Wait a moment and retry.": "Konwerter jest zajęty. Odczekaj chwilę i ponów konwersję.",
+  "Retry conversion": "Ponów konwersję",
   "The DOCX or resulting PDF exceeds 7 MiB.": "DOCX lub wynikowy PDF przekracza 7 MiB.",
   [SELECT_FORMAT_NOTE]: "Wybierz plik PDF, DOCX, JPEG lub PNG.",
   "Preparing image…": "Przygotowywanie obrazu…",
+  "Preview": "Podgląd", "Close preview": "Zamknij podgląd", "Previous page": "Poprzednia strona", "Next page": "Następna strona",
+  "Page preview": "Podgląd strony",
+  "Rendering preview…": "Renderowanie podglądu…",
+  [PREVIEW_ERROR]: "Podgląd niedostępny. Nie wysłano zadania druku.",
+  "Retry preview": "Ponów podgląd",
   "Image converted to PDF. Ready to send.": "Przekonwertowano obraz do PDF-u. Możesz wysłać dokument.",
   "Image conversion failed. Select a valid JPEG or PNG up to 7 MiB and 16 megapixels.": "Nie udało się przekonwertować obrazu. Wybierz poprawny JPEG lub PNG do 7 MiB i 16 megapikseli.",
   "Sending PDF…": "Wysyłanie PDF-u…",
@@ -133,6 +144,9 @@ class SamsungIppPrintCard extends HTMLElement {
         dt { color: var(--secondary-text-color); font-size: .75rem; }
         dd { margin: 2px 0 0; overflow-wrap: anywhere; }
         [hidden] { display: none !important; }
+        .preview-panel { margin-top: 12px; min-width: 0; }
+        .preview-image { display: block; width: auto; max-width: 100%; max-height: 65vh; margin: 8px auto; }
+        .preview-note { margin: 0; color: var(--secondary-text-color); }
         @media (max-width: 470px) { .hero, form { padding-left: 16px; padding-right: 16px; } }
       </style>
       <ha-card>
@@ -153,10 +167,21 @@ class SamsungIppPrintCard extends HTMLElement {
           </div>
           <div class="actions">
             <button type="submit" data-text="Print PDF">Print PDF</button>
+            <button type="button" class="preview-toggle" aria-controls="preview-panel" aria-expanded="false" data-text="Preview">Preview</button>
+            <button type="button" class="prepare-retry" data-text="Retry conversion" hidden>Retry conversion</button>
             <button type="button" class="cancel" data-text="Cancel job" hidden>Cancel job</button>
             <button type="button" class="recheck" data-text="Check status" hidden>Check status</button>
             <button type="button" class="acknowledge" data-text="I checked the printer" hidden>I checked the printer</button>
           </div>
+          <section id="preview-panel" class="preview-panel" hidden>
+            <p class="preview-note" role="status"></p>
+            <img class="preview-image" alt="" hidden>
+            <div class="actions">
+              <button type="button" class="preview-prev" data-text="Previous page" disabled>Previous page</button>
+              <button type="button" class="preview-next" data-text="Next page" disabled>Next page</button>
+              <button type="button" class="preview-retry" data-text="Retry preview" hidden>Retry preview</button>
+            </div>
+          </section>
           <details hidden>
             <summary data-text="Job details">Job details</summary>
             <dl><div><dt data-text="Job number">Job number</dt><dd class="job-id"></dd></div><div><dt data-text="Status source">Status source</dt><dd data-text="CUPS queue">CUPS queue</dd></div></dl>
@@ -174,6 +199,14 @@ class SamsungIppPrintCard extends HTMLElement {
     this._fileMeta = this.shadowRoot.querySelector(".file-meta");
     this._details = this.shadowRoot.querySelector("details");
     this._jobNumber = this.shadowRoot.querySelector(".job-id");
+    this._previewToggle = this.shadowRoot.querySelector(".preview-toggle");
+    this._previewPanel = this.shadowRoot.querySelector(".preview-panel");
+    this._previewImage = this.shadowRoot.querySelector(".preview-image");
+    this._previewNote = this.shadowRoot.querySelector(".preview-note");
+    this._previewPrev = this.shadowRoot.querySelector(".preview-prev");
+    this._previewNext = this.shadowRoot.querySelector(".preview-next");
+    this._previewRetry = this.shadowRoot.querySelector(".preview-retry");
+    this._prepareRetry = this.shadowRoot.querySelector(".prepare-retry");
     this._statusFailures = 0;
     this._pollGeneration = 0;
     this._statusParts = [INITIAL_NOTE];
@@ -183,6 +216,20 @@ class SamsungIppPrintCard extends HTMLElement {
       void this._submit();
     });
     this._cancel.addEventListener("click", () => void this._cancelJob());
+    this._previewToggle.addEventListener("click", () => {
+      if (this._previewOpen) this._closePreview();
+      else void this._showPreview(1);
+    });
+    this._previewPrev.addEventListener("click", () => {
+      if (!this._previewPrev.disabled) void this._showPreview(this._previewPage - 1);
+    });
+    this._previewNext.addEventListener("click", () => {
+      if (!this._previewNext.disabled) void this._showPreview(this._previewPage + 1);
+    });
+    this._previewRetry.addEventListener("click", () =>
+      this._previewRetry.hidden ? undefined : this._showPreview(this._previewRequestedPage));
+    this._prepareRetry.addEventListener("click", () =>
+      this._prepareRetry.hidden ? undefined : this._selectDocument());
     this._recheck.addEventListener("click", () => {
       this._statusFailures = 0;
       this._refreshControls();
@@ -238,7 +285,10 @@ class SamsungIppPrintCard extends HTMLElement {
   _refreshControls() {
     const active = ACTIVE.has(this._state);
     this._print.disabled = !this._hass || !!this._busy || active || !!this._uncertain || !this._printDocument();
+    this._previewToggle.disabled = this._print.disabled;
+    this._refreshPreview();
     this._input.disabled = !!this._busy || !!this._uncertain || active;
+    this._prepareRetry.hidden = this._input.disabled || !this._retrySource || this._retrySource !== this._input.files[0];
     this._cancel.hidden = !active || !!this._cancelAttempted;
     this._cancel.disabled = !!this._busy;
     this._recheck.hidden = !active || this._statusFailures < MAX_STATUS_FAILURES;
@@ -287,16 +337,110 @@ class SamsungIppPrintCard extends HTMLElement {
   }
 
   _discardPreparation() {
+    this._closePreview();
     const pending = this._prepareRequest;
     this._prepareRequest = undefined;
     this._prepared = undefined;
     this._checkedPdf = undefined;
+    this._retrySource = undefined;
     pending?.abort();
   }
 
   _releaseDocument() {
     this._discardPreparation();
     this._input.value = "";
+  }
+
+  _refreshPreview() {
+    this._previewPanel.hidden = !this._previewOpen;
+    this._previewToggle.setAttribute("aria-expanded", String(!!this._previewOpen));
+    this._previewRetry.hidden = !this._previewOpen || this._previewMessage !== PREVIEW_ERROR;
+    this._setText(this._previewToggle, this._translate(this._previewOpen ? "Close preview" : "Preview"));
+    this._previewPrev.disabled = !this._previewReady || this._previewPage <= 1;
+    this._previewNext.disabled = !this._previewReady || this._previewPage >= this._previewCount;
+    const text = this._previewReady
+      ? `${this._language === "pl" ? "Strona" : "Page"} ${this._previewPage} / ${this._previewCount}`
+      : this._translate(this._previewMessage || "");
+    this._setText(this._previewNote, text);
+    this._previewImage.alt = this._previewUrl ? this._translate("Page preview") : "";
+  }
+
+  _clearPreviewImage() {
+    this._previewImage.onload = null;
+    this._previewImage.onerror = null;
+    if (this._previewUrl) URL.revokeObjectURL(this._previewUrl);
+    this._previewUrl = undefined;
+    this._previewReady = false;
+    this._previewImage.removeAttribute("src");
+    this._previewImage.hidden = true;
+  }
+
+  _closePreview() {
+    const pending = this._previewRequest;
+    this._previewRequest = undefined;
+    pending?.abort();
+    this._previewOpen = false;
+    this._previewMessage = undefined;
+    this._clearPreviewImage();
+    this._refreshPreview();
+  }
+
+  async _showPreview(page) {
+    const pdf = this._printDocument();
+    if (!pdf || this._print.disabled || !Number.isInteger(page) || page < 1 || page > MAX_PREVIEW_PAGES) return;
+    this._previewRequest?.abort();
+    const controller = new AbortController();
+    this._previewRequest = controller;
+    this._previewOpen = true;
+    this._previewRequestedPage = page;
+    this._clearPreviewImage();
+    this._previewMessage = "Rendering preview…";
+    this._refreshPreview();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.preview);
+    try {
+      const response = await this._hass.fetchWithAuth(`${ROOT}/preview`, {
+        method: "POST", body: pdf, signal: controller.signal, redirect: "error", cache: "no-store",
+        headers: { "Content-Type": PDF_TYPE, [PAGE_HEADER]: String(page) },
+      });
+      if (!response.ok) throw new Error("Preview rejected");
+      const rawCount = response.headers.get(PAGE_COUNT_HEADER);
+      if (!/^[1-9]\d{0,2}$/.test(rawCount) || Number(rawCount) > MAX_PREVIEW_PAGES || Number(rawCount) < page) {
+        throw new Error("Invalid page count");
+      }
+      const png = await readBinary(response, PNG_TYPE, MAX_PREVIEW_BYTES);
+      const signature = new Uint8Array(await png.slice(0, 8).arrayBuffer());
+      if (signature.length !== 8 || ![137, 80, 78, 71, 13, 10, 26, 10].every((n, i) => signature[i] === n)) {
+        throw new Error("Invalid preview image");
+      }
+      if (this._previewRequest !== controller || this._printDocument() !== pdf) return;
+      controller.signal.throwIfAborted();
+      const url = URL.createObjectURL(png);
+      this._previewImage.onload = () => {
+        if (this._previewImage.src !== url || !this._previewOpen || this._printDocument() !== pdf) return;
+        this._previewUrl = url;
+        this._previewReady = true;
+        this._previewImage.hidden = false;
+        this._previewCount = Number(rawCount);
+        this._previewPage = page;
+        this._refreshPreview();
+      };
+      this._previewImage.onerror = () => {
+        if (this._previewImage.src !== url) return;
+        this._clearPreviewImage();
+        this._previewMessage = PREVIEW_ERROR;
+        this._refreshPreview();
+      };
+      this._previewUrl = url;
+      this._previewImage.src = url;
+    } catch {
+      if (this._previewRequest === controller) this._previewMessage = PREVIEW_ERROR;
+    } finally {
+      clearTimeout(timer);
+      if (this._previewRequest === controller) {
+        this._previewRequest = undefined;
+        this._refreshPreview();
+      }
+    }
   }
 
   async _prepareImage(file, signal) {
@@ -357,6 +501,7 @@ class SamsungIppPrintCard extends HTMLElement {
     this._refreshControls();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.prepare);
     let note = isImage ? imageError : "DOCX could not be converted to PDF.";
+    let retryable = false;
     try {
       if (isImage) {
         const pdf = await this._prepareImage(file, controller.signal);
@@ -371,7 +516,8 @@ class SamsungIppPrintCard extends HTMLElement {
       });
       if (!response.ok) {
         if (response.status === 413) note = "The DOCX or resulting PDF exceeds 7 MiB.";
-        if (response.status === 409) note = "Conversion is busy. Wait a moment and select the file again.";
+        retryable = response.status === 409 || response.status === 502;
+        if (response.status === 409) note = "Conversion is busy. Wait a moment and retry.";
         if (response.status === 404 || response.status === 503) {
           note = "DOCX conversion is unavailable. You can still print a PDF.";
         }
@@ -388,7 +534,10 @@ class SamsungIppPrintCard extends HTMLElement {
       clearTimeout(timer);
       if (this._prepareRequest === controller) {
         this._prepareRequest = undefined;
-        if (!this._prepared) this._input.value = "";
+        if (!this._prepared) {
+          if (retryable && this._input.files[0] === file) this._retrySource = file;
+          else this._input.value = "";
+        }
         this._show(note);
         this._refreshControls();
       }
@@ -459,6 +608,7 @@ class SamsungIppPrintCard extends HTMLElement {
     const file = this._input.files[0];
     const document = this._printDocument();
     if (!file || !document || this._print.disabled) return;
+    this._closePreview();
     this._displayFile(file);
     this._clearJob();
     this._busy = true;

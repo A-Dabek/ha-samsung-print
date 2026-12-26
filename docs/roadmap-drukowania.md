@@ -31,6 +31,7 @@ Jeden obraz na zadanie. Karta wytwarza lokalnie w przeglądarce jednostronicowy 
 
 - **Interfejs:** przycisk „Podgląd”, pierwsza strona i liczba stron, nawigacja dla wielostronicowego PDF-u. Na telefonie renderować bieżącą stronę, nie cały dokument naraz. Dobór lokalnego renderera po sprawdzeniu zgodności z HA, licencji, rozmiaru i kosztu na telefonie.
 - **Spójność:** zmiana pliku lub opcji wpływających na układ unieważnia stary podgląd; karta używa jednego aktualnego wyniku przygotowania PDF-u. Błąd podglądu ma osobny komunikat. Podgląd pokazuje układ dokumentu, nie gwarantuje identycznych marginesów i odcieni na papierze ani sukcesu druku.
+- **Granice:** podgląd wymaga `%PDF-` na początku pliku, chociaż druk dopuszcza sygnaturę w pierwszych 1024 bajtach. Renderer Popplera nie używa `-cropbox`; zgodność obszaru strony z CUPS dla różnych MediaBox i CropBox wymaga sprawdzenia na urządzeniu.
 - **Odbiór:** PDF kilkustronicowy, szybka zmiana dokumentu podczas renderowania i porównanie bajtów dokumentu pokazanego w podglądzie z wysłanym PDF-em. Brak połączeń z usługami zewnętrznymi; zwolnienie pamięci podglądu po zmianie dokumentu lub usunięciu karty.
 
 ## 4. Format papieru i opcje M2020W

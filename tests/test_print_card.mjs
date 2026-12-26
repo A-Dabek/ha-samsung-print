@@ -26,9 +26,29 @@ function makeCard(replies) {
         this.shadowRoot = {
           querySelector(selector) {
             if (!elements.has(selector)) {
-              elements.set(selector, { files: [], addEventListener() {} });
+              const markup = this.innerHTML;
+              const present = selector.startsWith(".")
+                ? markup.includes(`class="${selector.slice(1)}"`)
+                : selector === '[type="submit"]'
+                  ? markup.includes('type="submit"')
+                  : markup.includes(`<${selector}`);
+              assert.ok(present, `Missing element for ${selector}`);
+              elements.set(selector, {
+                files: [],
+                addEventListener(name, callback) { this[`on${name}`] = callback; },
+                focus() {},
+                set value(value) { if (value === "") this.files = []; },
+              });
             }
             return elements.get(selector);
+          },
+          querySelectorAll(selector) {
+            assert.equal(selector, "[data-text]");
+            return [...this.innerHTML.matchAll(/data-text="([^"]+)"/g)].map((match) => {
+              const key = `[data-text="${match[1]}"]`;
+              if (!elements.has(key)) elements.set(key, { dataset: { text: match[1] } });
+              return elements.get(key);
+            });
           },
         };
       }
@@ -61,8 +81,148 @@ function makeCard(replies) {
     },
   };
   elements.get("input").files = [{}];
-  return { card, calls, headers, cacheModes, timers, status: () => elements.get("[role=status]").textContent };
+  return { card, calls, headers, cacheModes, timers, elements, status: () => elements.get(".status-note").textContent };
 }
+
+test("document and queue details remain visible while active controls are locked", async () => {
+  const { card, elements } = makeCard([{ status: 201, body: job(42, "queued") }]);
+  elements.get("input").files = [{ name: "report.pdf", size: 2048 }];
+  elements.get("input").onchange();
+  assert.equal(elements.get(".file-name").textContent, "report.pdf");
+  assert.match(elements.get(".file-meta").textContent, /2 KiB.*7 MiB/);
+  await card._submit();
+  assert.equal(elements.get(".status-label").textContent, "Queued");
+  assert.equal(elements.get(".job-id").textContent, "#42");
+  assert.equal(elements.get("details").hidden, false);
+  assert.equal(elements.get("input").disabled, true);
+  assert.equal(card._print.disabled, true);
+  assert.equal(card._cancel.hidden, false);
+});
+
+test("late picker or acknowledgement events cannot discard an active job", async () => {
+  const { card, calls, elements } = makeCard([{ status: 201, body: job(42, "queued") }]);
+  const input = elements.get("input");
+  input.files = [{ name: "report.pdf", size: 2048 }];
+  await card._submit();
+  input.files = [{ name: "late.pdf", size: 1024 }];
+  input.onchange();
+  elements.get(".acknowledge").onclick();
+  await card._submit();
+  assert.deepEqual(calls, [["/api/ha_samsung_ipp_print/print", "POST"]]);
+  assert.equal(card._jobId, 42);
+  assert.equal(card._jobToken, TOKEN);
+  assert.equal(elements.get(".file-name").textContent, "report.pdf");
+  assert.equal(card._print.disabled, true);
+});
+
+test("ambiguous submission hides old job details and requires acknowledgement", async () => {
+  const { card, elements } = makeCard([
+    { status: 201, body: job(42, "completed") },
+    contract.ambiguous_error,
+  ]);
+  await card._submit();
+  elements.get("input").files = [{ name: "next.pdf", size: 1024 }];
+  elements.get("input").onchange();
+  await card._submit();
+  assert.equal(elements.get("details").hidden, true);
+  assert.equal(elements.get(".status-label").textContent, "Outcome unknown");
+  assert.equal(elements.get("input").disabled, true);
+  elements.get(".acknowledge").onclick();
+  assert.equal(elements.get(".status-label").textContent, "No job");
+  assert.equal(elements.get("input").disabled, false);
+  assert.equal(elements.get(".file-name").textContent, "No file selected");
+});
+
+test("reselection clears completed job before a definite rejection", async () => {
+  const { card, elements, status } = makeCard([
+    { status: 201, body: job(42, "completed") },
+    { status: 413, body: { message: "Too large", job_may_exist: false } },
+  ]);
+  await card._submit();
+  assert.equal(elements.get(".status-label").textContent, "Completed");
+  elements.get("input").files = [{ name: "next.pdf", size: 9000000 }];
+  elements.get("input").onchange();
+  assert.equal(elements.get(".status-label").textContent, "No job");
+  assert.equal(elements.get("details").hidden, true);
+  await card._submit();
+  assert.equal(elements.get(".status-label").textContent, "No job");
+  assert.equal(status(), "Too large");
+  assert.equal(elements.get(".file-name").textContent, "next.pdf");
+});
+
+test("acknowledging a known job lost on poll or cancel clears its presentation", async () => {
+  for (const action of ["_poll", "_cancelJob"]) {
+    const { card, elements } = makeCard([
+      { status: 201, body: job(42, "queued") },
+      { status: 404, body: {} },
+    ]);
+    elements.get("input").files = [{ name: "report.pdf", size: 2048 }];
+    await card._submit();
+    await card[action]();
+    assert.equal(elements.get(".job-id").textContent, "#42");
+    elements.get(".acknowledge").onclick();
+    assert.equal(elements.get(".status-label").textContent, "No job");
+    assert.equal(elements.get(".file-name").textContent, "No file selected");
+    assert.equal(elements.get(".file-meta").textContent, "One PDF · maximum 7 MiB");
+    assert.equal(elements.get(".job-id").textContent, "");
+    assert.equal(elements.get("details").hidden, true);
+  }
+});
+
+test("status live region is atomic and unchanged hass updates do not rewrite it", () => {
+  const { card, elements } = makeCard([]);
+  const markup = card.shadowRoot.innerHTML;
+  assert.equal((markup.match(/aria-live=/g) || []).length, 1);
+  assert.match(markup, /aria-live="polite" aria-atomic="true"/);
+  assert.doesNotMatch(markup, /role="status"/);
+  const badge = elements.get(".status-label");
+  let writes = 0;
+  let text = badge.textContent;
+  Object.defineProperty(badge, "textContent", {
+    get() { return text; },
+    set(value) { writes += 1; text = value; },
+  });
+  card.hass = card._hass;
+  assert.equal(writes, 0);
+});
+
+test("Polish language shows localized card copy and preserves backend rejection", async () => {
+  const { card, elements, status } = makeCard([
+    { status: 413, body: { message: "constructor", job_may_exist: false } },
+  ]);
+  card.hass = { ...card._hass, language: "pl-PL" };
+  assert.equal(elements.get('[data-text="Print PDF"]').textContent, "Drukuj PDF");
+  assert.equal(elements.get(".status-label").textContent, "Brak zadania");
+  assert.equal(elements.get(".file-meta").textContent, "Jeden PDF · maks. 7 MiB");
+  await card._submit();
+  assert.equal(status(), "constructor");
+});
+
+test("cancellation recovery names the localized status button and retains backend detail", async () => {
+  const scenarios = [
+    { reply: { status: 502, body: { message: "Keep checking the queue." } }, detail: "Keep checking the queue." },
+    { reply: new Promise(() => {}), detail: "Nie potwierdzono anulowania.", timeout: true },
+  ];
+  for (const { reply, detail, timeout } of scenarios) {
+    const { card, elements, status, timers } = makeCard([{ status: 201, body: job(42, "queued") }, reply]);
+    card.hass = { ...card._hass, language: "pl" };
+    await card._submit();
+    const cancel = card._cancelJob();
+    if (timeout) [...timers.values()].find(({ delay }) => delay === 45_000).callback();
+    await cancel;
+    assert.equal(card._recheck.hidden, false);
+    const button = elements.get('[data-text="Check status"]').textContent;
+    assert.equal(status(), `${detail} Przed ponowną wysyłką wybierz „${button}”.`);
+  }
+});
+
+test("the current auth warning follows Home Assistant's language", async () => {
+  const { card, status } = makeCard([{ status: 401, body: {} }]);
+  await card._submit();
+  assert.match(status(), /outcome unknown.*Sign in/i);
+  card.hass = { ...card._hass, language: "pl" };
+  assert.match(status(), /Wynik nieznany.*Zaloguj się/);
+});
 
 test("shared HTTP contract accepts active and terminal envelopes", async () => {
   for (const id of [contract.minimum_id, contract.maximum_id]) {

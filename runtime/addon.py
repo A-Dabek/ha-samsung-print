@@ -435,13 +435,23 @@ def serve(address, gateway, hostname, fqdn, uri):
                     log("Nie udało się utworzyć kolejki driverless; ponawiam odczyt możliwości.")
                 else:
                     log(f"Gotowa kolejka: ipp://{fqdn}:{PORT}{QUEUE_PATH}")
-                    while True:
-                        wait(POLL)
-                        result = scheduler.local("expire", output=True)
-                        if result is None:
-                            raise StartupError("Utracono kontrolę nad kolejką CUPS.")
-                        if result:
-                            log("Usunięto przeterminowane zadanie; sprawdź wynik przy drukarce.")
+                    api = None
+                    try:
+                        try:
+                            import prepare_api
+                            api = prepare_api.start(address, gateway)
+                        except (ImportError, OSError):
+                            log("Przygotowanie dokumentów jest niedostępne.")
+                        while True:
+                            wait(POLL)
+                            result = scheduler.local("expire", output=True)
+                            if result is None:
+                                raise StartupError("Utracono kontrolę nad kolejką CUPS.")
+                            if result:
+                                log("Usunięto przeterminowane zadanie; sprawdź wynik przy drukarce.")
+                    finally:
+                        if api is not None:
+                            prepare_api.close(*api)
             finally:
                 scheduler.close()
         wait(PROBE_DELAYS[min(failures, len(PROBE_DELAYS) - 1)])

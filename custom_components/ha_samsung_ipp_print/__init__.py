@@ -14,6 +14,7 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig, require_admin
 
 from .const import CONF_HOST, DOMAIN, MAX_PDF_BYTES, normalize_host
+from .prepare import PrepareView
 from .transport import HistoryLost, IppError, QueueClient, SubmissionError
 
 STATIC_URL = f"/{DOMAIN}/card.js"
@@ -244,11 +245,13 @@ class CancelView(HomeAssistantView):
 
 async def async_setup(hass, config):
     hass.data.setdefault(DOMAIN, {}).setdefault("submission_lock", asyncio.Lock())
+    hass.data[DOMAIN].setdefault("preparation_lock", asyncio.Lock())
     await hass.http.async_register_static_paths(
         [StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "static" / "card.js"), False)]
     )
     add_extra_js_url(hass, STATIC_URL)
     hass.http.register_view(PrintView)
+    hass.http.register_view(PrepareView)
     hass.http.register_view(JobView)
     hass.http.register_view(CancelView)
     return True
@@ -257,10 +260,12 @@ async def async_setup(hass, config):
 async def async_setup_entry(hass, entry):
     if "runtime" in hass.data[DOMAIN]:
         return False
+    host = normalize_host(entry.data[CONF_HOST])
     hass.data[DOMAIN]["runtime"] = Runtime(
-        QueueClient(hass, normalize_host(entry.data[CONF_HOST])),
+        QueueClient(hass, host),
         hass.data[DOMAIN]["submission_lock"],
     )
+    hass.data[DOMAIN]["runtime"].host = host
     return True
 
 

@@ -359,7 +359,7 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await backend.async_setup(hass, {}))
         self.assertEqual(hass.urls, [backend.STATIC_URL])
         self.assertEqual(hass.http.paths[0][0], backend.STATIC_URL)
-        self.assertEqual(len(hass.http.views), 3)
+        self.assertEqual(len(hass.http.views), 4)
 
     async def test_reused_id_rejects_stale_token_and_unload(self):
         request = FakeRequest(self.runtime)

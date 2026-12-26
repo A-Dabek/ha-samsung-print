@@ -4,4 +4,5 @@
 runtime/**/__pycache__/
 runtime/**/*.pyc
 !custom_components/ha_samsung_ipp_print/ipp_wire.py
+!custom_components/ha_samsung_ipp_print/prepare_protocol.py
 !custom_components/ha_samsung_ipp_print/LICENSE.ipp-print

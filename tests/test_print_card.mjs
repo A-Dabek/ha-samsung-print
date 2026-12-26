@@ -106,6 +106,20 @@ function previewResponse(count = 2) {
   });
 }
 
+test("paper defaults are read-only and do not change submitted bytes or headers", async () => {
+  const { card, calls, headers, uploads, elements } = await makeCard([
+    { response: Response.json({ media_default: "iso_a4_210x297mm", sides_default: "one-sided" }) },
+    { status: 201, body: job(42, "queued") },
+  ]);
+  const pdf = card._printDocument();
+  await card._readPaperDefaults();
+  assert.equal(elements.get(".paper-note").textContent, "Paper format: A4 · One-sided. Read-only; printing uses the queue defaults.");
+  assert.deepEqual(calls, [["/api/ha_samsung_ipp_print/options", "GET"]]);
+  await card._submit();
+  assert.equal(uploads[0][1], pdf);
+  assert.equal(headers[1]?.["X-HA-Samsung-Media"], undefined);
+});
+
 test("preview navigates one page at a time and prints exactly the previewed PDF only on submit", async () => {
   const { card, calls, bodies, headers, uploads, revoked, elements } = await makeCard([
     { response: previewResponse() }, { response: previewResponse() },

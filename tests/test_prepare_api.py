@@ -1,5 +1,6 @@
 import http.client
 import importlib.util
+import json
 from pathlib import Path
 import sys
 import threading
@@ -54,6 +55,135 @@ class PrepareApiTests(unittest.TestCase):
                 connection.getresponse()
         finally:
             connection.close()
+
+    def test_options_are_sanitized_and_not_cached(self):
+        self.server.options = lambda: {"media_default": "iso_a4_210x297mm", "sides_default": "one-sided"}
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+        connection.request("GET", protocol.OPTIONS_PATH)
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertEqual(response.getheader("Content-Type"), protocol.JSON_TYPE)
+        self.assertEqual(json.loads(response.read()), self.server.options())
+        connection.close()
+
+    def test_options_failure_and_successful_no_match_are_distinct(self):
+        def fail():
+            raise ValueError("private diagnostic detail")
+
+        for callback, status in (
+            (fail, 503),
+            (lambda: {"media_default": None, "sides_default": None}, 200),
+            (lambda: {"media_default": "na_letter_8.5x11in", "sides_default": None}, 503),
+        ):
+            self.server.options = callback
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+            connection.request("GET", protocol.OPTIONS_PATH)
+            response = connection.getresponse()
+            self.assertEqual(response.status, status)
+            body = response.read()
+            self.assertNotIn(b"private", body)
+            if status == 200:
+                self.assertEqual(json.loads(body), {"media_default": None, "sides_default": None})
+            connection.close()
+
+    def test_stalled_canceled_options_does_not_block_preparation_or_preview(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def options():
+            entered.set()
+            release.wait(5)
+            return {"media_default": None, "sides_default": None}
+
+        self.server.options = options
+        worker = types.ModuleType("worker")
+        worker.convert_docx = lambda data, **_: b"%PDF-1.7\n" + data
+        worker.render_preview = lambda data, page, **_: (protocol.PNG_SIGNATURE + data, page)
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+        try:
+            with patch.dict(sys.modules, {"worker": worker}):
+                connection.request("GET", protocol.OPTIONS_PATH)
+                self.assertTrue(entered.wait(2))
+                connection.close()
+                for path, data, headers, expected in (
+                    (protocol.PREPARE_PATH, b"docx", {"Content-Type": protocol.DOCX_TYPE}, b"%PDF-1.7\ndocx"),
+                    (protocol.PREVIEW_PATH, b"%PDF-test", {
+                        "Content-Type": protocol.PDF_TYPE, protocol.PAGE_HEADER: "1",
+                    }, protocol.PNG_SIGNATURE + b"%PDF-test"),
+                ):
+                    client = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+                    client.request("POST", path, data, headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), expected)
+                    client.close()
+        finally:
+            release.set()
+            connection.close()
+
+    def test_shutdown_interrupts_both_active_connections(self):
+        options_entered = threading.Event()
+        worker_entered = threading.Event()
+        worker_stopped = threading.Event()
+        release = threading.Event()
+
+        def options():
+            options_entered.set()
+            release.wait(5)
+            return {"media_default": None, "sides_default": None}
+
+        def convert(_data, *, stop):
+            worker_entered.set()
+            if stop.server.stopping.wait(2) and stop.is_set():
+                worker_stopped.set()
+            raise ValueError
+
+        worker = types.ModuleType("worker")
+        worker.convert_docx = convert
+        with patch.object(api, "PREPARE_PORT", 0):
+            server = api.PrepareServer("127.0.0.1", "127.0.0.1", options)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        options_client = http.client.HTTPConnection(*server.server_address, timeout=2)
+        worker_client = http.client.HTTPConnection(*server.server_address, timeout=2)
+        closer = None
+        try:
+            with patch.dict(sys.modules, {"worker": worker}):
+                options_client.request("GET", protocol.OPTIONS_PATH)
+                self.assertTrue(options_entered.wait(2))
+                worker_client.request("POST", protocol.PREPARE_PATH, b"docx",
+                                      {"Content-Type": protocol.DOCX_TYPE})
+                self.assertTrue(worker_entered.wait(2))
+                closer = threading.Thread(target=api.close, args=(server, thread))
+                closer.start()
+                self.assertTrue(worker_stopped.wait(2))
+                release.set()
+                closer.join(3)
+                self.assertFalse(closer.is_alive())
+                for client in (options_client, worker_client):
+                    with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError)):
+                        client.getresponse()
+        finally:
+            release.set()
+            if closer is None:
+                api.close(server, thread)
+            else:
+                closer.join(6)
+            options_client.close()
+            worker_client.close()
+
+    def test_options_rejects_body_without_probing(self):
+        called = []
+        self.server.options = lambda: called.append(True)
+        connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+        try:
+            with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError)):
+                connection.request("GET", protocol.OPTIONS_PATH, b"unexpected")
+                connection.getresponse()
+        finally:
+            connection.close()
+        self.assertEqual(called, [])
 
     def test_worker_failure_is_sanitized(self):
         worker = types.ModuleType("worker")

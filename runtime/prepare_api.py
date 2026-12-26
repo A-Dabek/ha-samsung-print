@@ -4,10 +4,12 @@ import select
 import socketserver
 import threading
 import time
+import json
 
 from prepare_protocol import (
     DOCX_TYPE, MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_PREVIEW_BYTES, PAGE_COUNT_HEADER, PAGE_HEADER,
     PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT, PREVIEW_PATH, parse_page,
+    OPTIONS_PATH, JSON_TYPE, KNOWN_MEDIA, MAX_OPTIONS_BYTES,
 )
 
 HEADER_LIMIT = 16384
@@ -47,8 +49,21 @@ class PrepareHandler(socketserver.BaseRequestHandler):
             body = bytearray(body)
             lines = header.split(b"\r\n")
             preview = lines[0] == f"POST {PREVIEW_PATH} HTTP/1.1".encode()
-            if not preview and lines[0] != f"POST {PREPARE_PATH} HTTP/1.1".encode():
+            options = lines[0] == f"GET {OPTIONS_PATH} HTTP/1.1".encode()
+            if not preview and not options and lines[0] != f"POST {PREPARE_PATH} HTTP/1.1".encode():
                 return
+            slot = self.server.options_slot if options else self.server.slot
+            if not slot.acquire(blocking=False):
+                return
+            try:
+                self.handle_admitted(lines, body, preview, options, deadline)
+            finally:
+                slot.release()
+        except (OSError, ValueError):
+            return
+
+    def handle_admitted(self, lines, body, preview, options, deadline):
+        try:
             headers = {}
             for line in lines[1:]:
                 name, separator, value = line.partition(b":")
@@ -58,6 +73,31 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                 if name in headers:
                     return
                 headers[name] = value.strip()
+            if options:
+                if (body or b"transfer-encoding" in headers or b"content-encoding" in headers
+                        or headers.get(b"content-length", b"0") != b"0"
+                        or b"content-type" in headers or PAGE_HEADER.lower().encode() in headers):
+                    return
+                stop = RequestStop(self.server, self.request)
+                if stop.is_set():
+                    return
+                try:
+                    result = self.server.options()
+                    if (not isinstance(result, dict)
+                            or set(result) != {"media_default", "sides_default"}
+                            or result["media_default"] not in KNOWN_MEDIA | {None}
+                            or result["sides_default"] not in {"one-sided", None}):
+                        raise ValueError
+                    payload = json.dumps(result, separators=(",", ":")).encode()
+                    if len(payload) > MAX_OPTIONS_BYTES:
+                        raise ValueError
+                except Exception:
+                    if not stop.is_set():
+                        self.respond(503, b'{"message":"Paper settings unavailable"}', JSON_TYPE.encode())
+                    return
+                if not stop.is_set():
+                    self.respond(200, payload, JSON_TYPE.encode())
+                return
             page = None
             page_header = PAGE_HEADER.lower().encode()
             if preview:
@@ -127,26 +167,30 @@ class PrepareServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = False
     request_queue_size = 1
 
-    def __init__(self, address, gateway):
+    def __init__(self, address, gateway, options=lambda: {}):
         self.gateway = gateway
+        self.options = options
         self.slot = threading.BoundedSemaphore(1)
+        self.options_slot = threading.BoundedSemaphore(1)
+        self.connection_slots = threading.BoundedSemaphore(2)
         self.stopping = threading.Event()
         self.connection_lock = threading.Lock()
-        self.connection = None
+        self.connections = set()
         super().__init__((address, PREPARE_PORT), PrepareHandler)
 
     def process_request(self, request, client_address):
-        if client_address[0] != self.gateway or self.stopping.is_set() or not self.slot.acquire(blocking=False):
+        if (client_address[0] != self.gateway or self.stopping.is_set()
+                or not self.connection_slots.acquire(blocking=False)):
             self.shutdown_request(request)
             return
         with self.connection_lock:
-            self.connection = request
+            self.connections.add(request)
         try:
             super().process_request(request, client_address)
         except BaseException:
             with self.connection_lock:
-                self.connection = None
-            self.slot.release()
+                self.connections.remove(request)
+            self.connection_slots.release()
             raise
 
     def process_request_thread(self, request, client_address):
@@ -154,15 +198,15 @@ class PrepareServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
             super().process_request_thread(request, client_address)
         finally:
             with self.connection_lock:
-                self.connection = None
-            self.slot.release()
+                self.connections.remove(request)
+            self.connection_slots.release()
 
     def handle_error(self, request, client_address):
         pass
 
 
-def start(address, gateway):
-    server = PrepareServer(address, gateway)
+def start(address, gateway, options=lambda: {}):
+    server = PrepareServer(address, gateway, options)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return server, thread
@@ -172,7 +216,7 @@ def close(server, thread):
     server.stopping.set()
     server.shutdown()
     with server.connection_lock:
-        if server.connection is not None:
-            server.shutdown_request(server.connection)
+        for connection in server.connections:
+            server.shutdown_request(connection)
     server.server_close()
     thread.join()

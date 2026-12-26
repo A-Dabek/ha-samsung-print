@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import suppress
+import json
 
 import aiohttp
 from aiohttp import web
@@ -10,9 +11,12 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
 from .prepare_protocol import (
-    DOCX_TYPE, MAX_DOCUMENT_BYTES, MAX_PREVIEW_BYTES, PAGE_COUNT_HEADER, PAGE_HEADER,
-    PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT, PREVIEW_PATH, TIMEOUT, parse_page,
+    DOCX_TYPE, JSON_TYPE, KNOWN_MEDIA, MAX_DOCUMENT_BYTES, MAX_OPTIONS_BYTES, MAX_PREVIEW_BYTES, OPTIONS_PATH,
+    PAGE_COUNT_HEADER, PAGE_HEADER, PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT,
+    PREVIEW_PATH, TIMEOUT, parse_page,
 )
+
+OPTIONS_TIMEOUT = 15
 
 
 def error(message, status):
@@ -132,3 +136,55 @@ class PreviewView(PrepareView):
     url = f"/api/{DOMAIN}/preview"
     name = f"api:{DOMAIN}:preview"
     preview = True
+
+
+async def fetch_options(session, host):
+    async with session.get(
+        f"http://{host}:{PREPARE_PORT}{OPTIONS_PATH}",
+        timeout=aiohttp.ClientTimeout(total=OPTIONS_TIMEOUT),
+        allow_redirects=False,
+    ) as response:
+        if (response.status != 200 or response.headers.get("Content-Type") != JSON_TYPE
+                or response.headers.get("Content-Encoding")):
+            raise ValueError
+        data = bytearray()
+        async for chunk in response.content.iter_chunked(1024):
+            data.extend(chunk)
+            if len(data) > MAX_OPTIONS_BYTES:
+                raise ValueError
+        try:
+            result = json.loads(data)
+        except RecursionError as exc:
+            raise ValueError from exc
+        if not isinstance(result, dict) or set(result) != {"media_default", "sides_default"}:
+            raise ValueError
+        media = result["media_default"]
+        if media is not None and (not isinstance(media, str) or media not in KNOWN_MEDIA):
+            raise ValueError
+        if result["sides_default"] not in (None, "one-sided"):
+            raise ValueError
+        return result
+
+
+class OptionsView(HomeAssistantView):
+    """Return only shared default settings, never raw queue/device information."""
+
+    url = f"/api/{DOMAIN}/options"
+    name = f"api:{DOMAIN}:options"
+
+    @require_admin
+    async def get(self, request):
+        hass = request.app["hass"]
+        state = hass.data[DOMAIN]
+        runtime = state.get("runtime")
+        if runtime is None:
+            return error("Printer is not configured", 503)
+        try:
+            result = await until_disconnected(
+                request, fetch_options(async_get_clientsession(hass), runtime.host)
+            )
+        except (aiohttp.ClientError, OSError, TimeoutError, ValueError):
+            return error("Paper settings unavailable", 502)
+        if state.get("runtime") is not runtime:
+            return error("Printer is not configured", 503)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})

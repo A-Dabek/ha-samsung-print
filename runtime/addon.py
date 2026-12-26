@@ -268,8 +268,16 @@ def scheduler_log(pipe):
                 last[message] = now
 
 
-def control(socket_path, action):
+def control(socket_path, action, uri=None):
     """Runs only in a time-bounded subprocess; no raw CUPS messages escape."""
+    if action == "options":
+        from media_probe import probe
+
+        try:
+            print(json.dumps(probe(uri, socket_path)))
+        except Exception:
+            return 1
+        return 0
     import cups
 
     cups.setUser("root")
@@ -362,6 +370,15 @@ class Scheduler:
                         "--control", str(self.socket), action], env=self.env, output=output,
                        timeout=timeout)
 
+    def media_defaults(self, uri):
+        self.alive()
+        data = command([sys.executable, "-B", str(HERE / "addon.py"),
+                        "--control", str(self.socket), "options", uri],
+                       env=self.env, output=True, timeout=10)
+        if data is None or len(data) > 4096:
+            raise ValueError("Paper settings unavailable")
+        return json.loads(data)
+
     def start_queue(self, uri):
         # Creation stays unshared. CUPS generates the everywhere PPD itself.
         lpadmin = ["/usr/sbin/lpadmin", "-p", QUEUE]
@@ -439,7 +456,7 @@ def serve(address, gateway, hostname, fqdn, uri):
                     try:
                         try:
                             import prepare_api
-                            api = prepare_api.start(address, gateway)
+                            api = prepare_api.start(address, gateway, lambda: scheduler.media_defaults(uri))
                         except (ImportError, OSError):
                             log("Przygotowanie dokumentów jest niedostępne.")
                         while True:
@@ -476,6 +493,6 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--control":
-        sys.exit(control(sys.argv[2], sys.argv[3]))
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--control":
+        sys.exit(control(sys.argv[2], sys.argv[3], *sys.argv[4:]))
     sys.exit(main())

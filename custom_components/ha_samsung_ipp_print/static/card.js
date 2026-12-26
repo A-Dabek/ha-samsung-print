@@ -18,7 +18,7 @@ const FILE_LIMIT_NOTE = "PDF, DOCX, JPEG or PNG · maximum 7 MiB";
 const SELECT_FORMAT_NOTE = "Select a PDF, DOCX, JPEG or PNG file.";
 const INITIAL_NOTE = "Select a document to get started.";
 // Allow for Core's upload/IPP deadlines and frontend overhead.
-const REQUEST_TIMEOUT = { prepare: 85_000, preview: 75_000, print: 185_000, poll: 15_000, cancel: 45_000 };
+const REQUEST_TIMEOUT = { prepare: 85_000, preview: 75_000, options: 18_000, print: 185_000, poll: 15_000, cancel: 45_000 };
 const MESSAGES = {
   accepted: "Accepted by the queue; checking the job.",
   queued: "Accepted by the queue.",
@@ -53,6 +53,12 @@ const POLISH = {
   "Preparing image…": "Przygotowywanie obrazu…",
   "Preview": "Podgląd", "Close preview": "Zamknij podgląd", "Previous page": "Poprzednia strona", "Next page": "Następna strona",
   "Page preview": "Podgląd strony",
+  "Check paper defaults": "Sprawdź ustawienia papieru",
+  "Reading paper defaults…": "Odczytywanie ustawień papieru…",
+  "Paper defaults unavailable. Printing is unchanged.": "Nie udało się odczytać ustawień papieru. Drukowanie działa bez zmian.",
+  "Paper format": "Format papieru", "One-sided": "Jednostronnie",
+  "No matching defaults reported by the queue and printer.": "Kolejka i drukarka nie zgłosiły zgodnych ustawień domyślnych.",
+  "Read-only; printing uses the queue defaults.": "Tylko do odczytu. Drukowanie używa ustawień domyślnych kolejki.",
   "Rendering preview…": "Renderowanie podglądu…",
   [PREVIEW_ERROR]: "Podgląd niedostępny. Nie wysłano zadania druku.",
   "Retry preview": "Ponów podgląd",
@@ -147,6 +153,8 @@ class SamsungIppPrintCard extends HTMLElement {
         .preview-panel { margin-top: 12px; min-width: 0; }
         .preview-image { display: block; width: auto; max-width: 100%; max-height: 65vh; margin: 8px auto; }
         .preview-note { margin: 0; color: var(--secondary-text-color); }
+        .paper-panel { margin-top: 12px; }
+        .paper-note { margin: 6px 0 0; overflow-wrap: anywhere; color: var(--secondary-text-color); font-size: .85rem; }
         @media (max-width: 470px) { .hero, form { padding-left: 16px; padding-right: 16px; } }
       </style>
       <ha-card>
@@ -182,6 +190,10 @@ class SamsungIppPrintCard extends HTMLElement {
               <button type="button" class="preview-retry" data-text="Retry preview" hidden>Retry preview</button>
             </div>
           </section>
+          <section class="paper-panel">
+            <button type="button" class="paper-check" data-text="Check paper defaults">Check paper defaults</button>
+            <p class="paper-note" role="status" hidden></p>
+          </section>
           <details hidden>
             <summary data-text="Job details">Job details</summary>
             <dl><div><dt data-text="Job number">Job number</dt><dd class="job-id"></dd></div><div><dt data-text="Status source">Status source</dt><dd data-text="CUPS queue">CUPS queue</dd></div></dl>
@@ -207,6 +219,8 @@ class SamsungIppPrintCard extends HTMLElement {
     this._previewNext = this.shadowRoot.querySelector(".preview-next");
     this._previewRetry = this.shadowRoot.querySelector(".preview-retry");
     this._prepareRetry = this.shadowRoot.querySelector(".prepare-retry");
+    this._paperCheck = this.shadowRoot.querySelector(".paper-check");
+    this._paperNote = this.shadowRoot.querySelector(".paper-note");
     this._statusFailures = 0;
     this._pollGeneration = 0;
     this._statusParts = [INITIAL_NOTE];
@@ -216,8 +230,12 @@ class SamsungIppPrintCard extends HTMLElement {
       void this._submit();
     });
     this._cancel.addEventListener("click", () => void this._cancelJob());
+    this._paperCheck.addEventListener("click", () => void this._readPaperDefaults());
     this._previewToggle.addEventListener("click", () => {
-      if (this._previewOpen) this._closePreview();
+      if (this._previewOpen) {
+        this._closePreview();
+        this._refreshControls();
+      }
       else void this._showPreview(1);
     });
     this._previewPrev.addEventListener("click", () => {
@@ -274,6 +292,7 @@ class SamsungIppPrintCard extends HTMLElement {
 
   disconnectedCallback() {
     this._invalidatePoll();
+    this._cancelPaperRead();
     const unsent = this._input.files[0] && !this._busy;
     this._releaseDocument();
     if (unsent) {
@@ -287,6 +306,8 @@ class SamsungIppPrintCard extends HTMLElement {
     this._print.disabled = !this._hass || !!this._busy || active || !!this._uncertain || !this._printDocument();
     this._previewToggle.disabled = this._print.disabled;
     this._refreshPreview();
+    this._paperCheck.disabled = !this._hass || !!this._paperRequest || !!this._prepareRequest || !!this._previewRequest;
+    this._refreshPaperNote();
     this._input.disabled = !!this._busy || !!this._uncertain || active;
     this._prepareRetry.hidden = this._input.disabled || !this._retrySource || this._retrySource !== this._input.files[0];
     this._cancel.hidden = !active || !!this._cancelAttempted;
@@ -365,6 +386,62 @@ class SamsungIppPrintCard extends HTMLElement {
     this._previewImage.alt = this._previewUrl ? this._translate("Page preview") : "";
   }
 
+  _refreshPaperNote() {
+    const output = this._paperDefaults;
+    let text = this._translate(this._paperMessage || "");
+    if (output) {
+      const { media_default: media, sides_default: sides } = output;
+      const size = media ? media.split("_")[1].toUpperCase() : "";
+      const parts = [size && `${this._translate("Paper format")}: ${size}`, sides && this._translate("One-sided")].filter(Boolean);
+      text = parts.length
+        ? `${parts.join(" · ")}. ${this._translate("Read-only; printing uses the queue defaults.")}`
+        : this._translate("No matching defaults reported by the queue and printer.");
+    }
+    this._paperNote.hidden = !text;
+    this._setText(this._paperNote, text);
+  }
+
+  _cancelPaperRead() {
+    const pending = this._paperRequest;
+    if (!pending) return;
+    this._paperRequest = undefined;
+    this._paperMessage = undefined;
+    pending.abort();
+    this._refreshControls();
+  }
+
+  async _readPaperDefaults() {
+    if (this._paperCheck.disabled) return;
+    const controller = new AbortController();
+    this._paperRequest = controller;
+    this._paperDefaults = undefined;
+    this._paperMessage = "Reading paper defaults…";
+    this._refreshControls();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.options);
+    try {
+      const response = await this._hass.fetchWithAuth(`${ROOT}/options`, {
+        signal: controller.signal, redirect: "error", cache: "no-store",
+      });
+      if (!response.ok) throw new Error("Paper settings unavailable");
+      const result = JSON.parse(await (await readBinary(response, "application/json", 4096)).text());
+      const media = result?.media_default, sides = result?.sides_default;
+      if (!(media === null || (typeof media === "string" && /^[a-z]+_[a-z0-9.-]+_[a-z0-9.x]+$/.test(media)))
+          || !(sides === null || sides === "one-sided")) throw new Error("Unexpected paper settings");
+      if (this._paperRequest !== controller) return;
+      controller.signal.throwIfAborted();
+      this._paperDefaults = { media_default: media, sides_default: sides };
+      this._paperMessage = undefined;
+    } catch {
+      if (this._paperRequest === controller) this._paperMessage = "Paper defaults unavailable. Printing is unchanged.";
+    } finally {
+      clearTimeout(timer);
+      if (this._paperRequest === controller) {
+        this._paperRequest = undefined;
+        this._refreshControls();
+      }
+    }
+  }
+
   _clearPreviewImage() {
     this._previewImage.onload = null;
     this._previewImage.onerror = null;
@@ -388,6 +465,7 @@ class SamsungIppPrintCard extends HTMLElement {
   async _showPreview(page) {
     const pdf = this._printDocument();
     if (!pdf || this._print.disabled || !Number.isInteger(page) || page < 1 || page > MAX_PREVIEW_PAGES) return;
+    this._cancelPaperRead();
     this._previewRequest?.abort();
     const controller = new AbortController();
     this._previewRequest = controller;
@@ -395,7 +473,7 @@ class SamsungIppPrintCard extends HTMLElement {
     this._previewRequestedPage = page;
     this._clearPreviewImage();
     this._previewMessage = "Rendering preview…";
-    this._refreshPreview();
+    this._refreshControls();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.preview);
     try {
       const response = await this._hass.fetchWithAuth(`${ROOT}/preview`, {
@@ -438,7 +516,7 @@ class SamsungIppPrintCard extends HTMLElement {
       clearTimeout(timer);
       if (this._previewRequest === controller) {
         this._previewRequest = undefined;
-        this._refreshPreview();
+        this._refreshControls();
       }
     }
   }
@@ -453,6 +531,7 @@ class SamsungIppPrintCard extends HTMLElement {
       this._input.value = "";
       return;
     }
+    this._cancelPaperRead();
     this._discardPreparation();
     const file = this._input.files[0];
     this._clearJob();

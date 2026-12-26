@@ -267,6 +267,58 @@ class PrepareProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(calls[0][1]["allow_redirects"])
 
 
+class OptionsProxyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_admin_gets_allowlisted_defaults(self):
+        runtime = types.SimpleNamespace(host="printer.local")
+        request = FakeRequest(runtime, admin=False)
+        request.transport = types.SimpleNamespace(is_closing=lambda: False)
+        calls = []
+        defaults = {"media_default": "iso_a4_210x297mm", "sides_default": "one-sided"}
+        upstream_status = [200]
+
+        async def chunks():
+            yield json.dumps(defaults).encode()
+
+        class Reply:
+            async def __aenter__(self):
+                return types.SimpleNamespace(
+                    status=upstream_status[0], headers={"Content-Type": "application/json"},
+                    content=types.SimpleNamespace(iter_chunked=lambda _: chunks()),
+                )
+
+            async def __aexit__(self, *_):
+                pass
+
+        def get(url, **kwargs):
+            calls.append((url, kwargs))
+            return Reply()
+
+        request.app["hass"].session = types.SimpleNamespace(get=get)
+        view = backend.OptionsView()
+        self.assertEqual((await view.get(request))[0], 403)
+        self.assertEqual(calls, [])
+        request.admin = True
+        response = await view.get(request)
+        self.assertEqual(response, (200, defaults))
+        self.assertEqual(response.headers, {"Cache-Control": "no-store"})
+        self.assertEqual(calls[0][0], "http://printer.local:8631/v1/options")
+        self.assertFalse(calls[0][1]["allow_redirects"])
+        defaults["media_default"] = "na_letter_8.5x11in"
+        rejected = await view.get(request)
+        self.assertEqual(rejected[0], 502)
+        defaults["media_default"] = None
+        defaults["sides_default"] = None
+        self.assertEqual(await view.get(request), (200, defaults))
+        upstream_status[0] = 503
+        self.assertEqual((await view.get(request))[0], 502)
+        upstream_status[0] = 200
+        defaults["media_default"] = "iso_a4_210x297mm"
+        defaults["device_uri"] = "ipp://redacted.example/printer"
+        rejected = await view.get(request)
+        self.assertEqual(rejected[0], 502)
+        self.assertNotIn("device_uri", rejected[1])
+
+
 class FakeClient:
     def __init__(self):
         self.submissions = []
@@ -463,7 +515,7 @@ class BackendViewsTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await backend.async_setup(hass, {}))
         self.assertEqual(hass.urls, [backend.STATIC_URL])
         self.assertEqual(hass.http.paths[0][0], backend.STATIC_URL)
-        self.assertEqual(len(hass.http.views), 5)
+        self.assertEqual(len(hass.http.views), 6)
 
     async def test_reused_id_rejects_stale_token_and_unload(self):
         request = FakeRequest(self.runtime)

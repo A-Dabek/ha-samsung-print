@@ -39,7 +39,7 @@ in this trial. Acceptance does not confirm physical output.
 
 This repository includes a separate, optional HA integration and dashboard card for this queue. The app above still runs CUPS; the integration runs inside Home Assistant Core. It does not replace `ipp_print` and does not discover printers. Its scope is one Samsung queue, PDF upload, job status and cancellation, for Home Assistant administrators only.
 
-Keep the working add-on installed; the preview does not require updating or reinstalling it. In HACS, add `https://github.com/A-Dabek/ha-samsung-print` under **Custom repositories** as an **Integration**, then download **HA Samsung IPP Print**. Without HACS, copy the complete `custom_components/ha_samsung_ipp_print/` directory to Home Assistant's `/config/custom_components/` instead.
+Keep the working add-on installed for PDF printing. In HACS, add `https://github.com/A-Dabek/ha-samsung-print` under **Custom repositories** as an **Integration**, then download **HA Samsung IPP Print**. Without HACS, copy the complete `custom_components/ha_samsung_ipp_print/` directory to Home Assistant's `/config/custom_components/` instead.
 
 Restart Core, then add **HA Samsung IPP Print** under **Settings → Devices & services**. Use the internal hostname from the app's readiness log.
 
@@ -49,7 +49,9 @@ The button opens configuration; it does not install the integration. After confi
 
 The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom_components/ha_samsung_ipp_print/LICENSE.ipp-print). HACS installation uses a custom repository, not a listing in the default catalog. This preview has not been tested on live Home Assistant.
 
-Planned extensions: [Word documents first, print preview, M2020W options, then image files](docs/roadmap-drukowania.md) (Polish).
+The DOCX feature requires a matching add-on image with the local converter. Select a `.docx`, wait for conversion, then explicitly select **Print PDF**. Input and output are each limited to 7 MiB. Legacy `.doc` and `.docm` are not accepted. Layout can differ from Word when fonts are substituted; PDF printing works without the converter.
+
+Development order: [DOCX → JPEG/PNG → PDF preview → verified paper formats and options](docs/roadmap-drukowania.md) (Polish).
 
 ### Diagnose an uncertain job
 

@@ -4,8 +4,12 @@ const TAG = "ha-samsung-ipp-print-card";
 const ACTIVE = new Set(["accepted", "queued", "printing", "stopped"]);
 const JOB_HEADER = "X-HA-Samsung-Job-Token";
 const MAX_STATUS_FAILURES = 3;
+const MAX_DOCUMENT_BYTES = 7 * 1024 * 1024;
+const PDF_TYPE = "application/pdf";
+const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const INITIAL_NOTE = "Select a document to get started.";
 // Allow for Core's upload/IPP deadlines and frontend overhead.
-const REQUEST_TIMEOUT = { print: 185_000, poll: 15_000, cancel: 45_000 };
+const REQUEST_TIMEOUT = { prepare: 85_000, print: 185_000, poll: 15_000, cancel: 45_000 };
 const MESSAGES = {
   accepted: "Accepted by the queue; checking the job.",
   queued: "Accepted by the queue.",
@@ -17,8 +21,8 @@ const MESSAGES = {
   unknown: "Print outcome unknown. Check the printer before sending again.",
 };
 const POLISH = {
-  "PDF printing": "Drukowanie PDF", "Document": "Dokument",
-  "No file selected": "Nie wybrano pliku", "One PDF · maximum 7 MiB": "Jeden PDF · maks. 7 MiB",
+  "Document printing": "Drukowanie dokumentów", "Document": "Dokument",
+  "No file selected": "Nie wybrano pliku", "PDF or DOCX · maximum 7 MiB": "PDF lub DOCX · maks. 7 MiB",
   "maximum 7 MiB": "maks. 7 MiB", "Print PDF": "Drukuj PDF",
   "Cancel job": "Anuluj zadanie", "Check status": "Sprawdź status",
   "I checked the printer": "Drukarka sprawdzona", "Job details": "Szczegóły zadania",
@@ -27,8 +31,15 @@ const POLISH = {
   "Printing": "Drukuje", "Stopped": "Wstrzymano", "Completed": "Zakończono",
   "Canceled": "Anulowano", "Aborted": "Przerwano", "Outcome unknown": "Wynik nieznany",
   "Working": "Przetwarzanie", "Status unavailable": "Status niedostępny",
-  "Select a PDF to get started.": "Wybierz dokument, aby rozpocząć.",
+  [INITIAL_NOTE]: "Wybierz dokument, aby rozpocząć.",
   "PDF selected. Ready to send.": "Wybrano PDF. Możesz wysłać dokument.",
+  "Preparing DOCX…": "Przygotowywanie DOCX…",
+  "DOCX converted to PDF. Ready to send.": "Przekonwertowano DOCX do PDF-u. Możesz wysłać dokument.",
+  "DOCX conversion is unavailable. You can still print a PDF.": "Konwersja DOCX jest niedostępna. Nadal możesz wydrukować PDF.",
+  "DOCX could not be converted to PDF.": "Nie udało się przekonwertować DOCX do PDF-u.",
+  "Conversion is busy. Wait a moment and select the file again.": "Konwerter jest zajęty. Odczekaj chwilę i wybierz plik ponownie.",
+  "The DOCX or resulting PDF exceeds 7 MiB.": "DOCX lub wynikowy PDF przekracza 7 MiB.",
+  "Select a PDF or DOCX file.": "Wybierz plik PDF lub DOCX.",
   "Sending PDF…": "Wysyłanie PDF-u…",
   "Sign in to Home Assistant again.": "Zaloguj się ponownie do Home Assistant.",
   "An administrator account is required to print.": "Do drukowania wymagane jest konto administratora.",
@@ -45,6 +56,39 @@ const POLISH = {
   "Cancellation not confirmed.": "Nie potwierdzono anulowania.",
   "Use Check status before sending again.": "Przed ponowną wysyłką wybierz „Sprawdź status”.",
 };
+
+function documentType(file) {
+  if (!file) return undefined;
+  if (/\.docx$/i.test(file.name) || file.type === DOCX_TYPE) return DOCX_TYPE;
+  if (/\.pdf$/i.test(file.name) || file.type === PDF_TYPE) return PDF_TYPE;
+  return undefined;
+}
+
+async function readBinary(response, type, maximum) {
+  if (response.headers.get("Content-Type")?.split(";")[0].trim() !== type || !response.body) {
+    throw new Error("Unexpected binary response");
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  let complete = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        complete = true;
+        if (!total) throw new Error("Empty binary response");
+        return new Blob(chunks, { type });
+      }
+      total += value.byteLength;
+      if (total > maximum) throw new Error("Binary response exceeds limit");
+      chunks.push(value);
+    }
+  } finally {
+    if (!complete) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 
 class SamsungIppPrintCard extends HTMLElement {
   constructor() {
@@ -84,19 +128,19 @@ class SamsungIppPrintCard extends HTMLElement {
       </style>
       <ha-card>
         <header class="hero">
-          <p class="eyebrow" data-text="PDF printing">PDF printing</p>
+          <p class="eyebrow" data-text="Document printing">Document printing</p>
           <div class="heading"><ha-icon icon="mdi:printer" aria-hidden="true"></ha-icon><h2>Samsung Print</h2></div>
           <div aria-live="polite" aria-atomic="true">
             <p class="status-label">No job</p>
-            <p class="status-note">Select a PDF to get started.</p>
+            <p class="status-note">${INITIAL_NOTE}</p>
           </div>
         </header>
         <form>
           <label class="eyebrow" for="document" data-text="Document">Document</label>
           <div class="file-panel">
             <strong class="file-name">No file selected</strong>
-            <span class="file-meta">One PDF · maximum 7 MiB</span>
-            <input id="document" type="file" accept="application/pdf,.pdf" required>
+            <span class="file-meta">PDF or DOCX · maximum 7 MiB</span>
+            <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx" required>
           </div>
           <div class="actions">
             <button type="submit" data-text="Print PDF">Print PDF</button>
@@ -123,20 +167,8 @@ class SamsungIppPrintCard extends HTMLElement {
     this._jobNumber = this.shadowRoot.querySelector(".job-id");
     this._statusFailures = 0;
     this._pollGeneration = 0;
-    this._statusParts = ["Select a PDF to get started."];
-    this._input.addEventListener("change", () => {
-      if (this._input.disabled) {
-        this._input.value = "";
-        return;
-      }
-      const file = this._input.files[0];
-      if (file) {
-        this._clearJob();
-        this._show("PDF selected. Ready to send.");
-        this._refreshControls();
-      }
-      this._displayFile(file);
-    });
+    this._statusParts = [INITIAL_NOTE];
+    this._input.addEventListener("change", () => void this._selectDocument());
     this.shadowRoot.querySelector("form").addEventListener("submit", (event) => {
       event.preventDefault();
       void this._submit();
@@ -151,9 +183,9 @@ class SamsungIppPrintCard extends HTMLElement {
       if (!this._uncertain || this._busy) return;
       this._uncertain = false;
       this._clearJob();
-      this._input.value = "";
+      this._releaseDocument();
       this._displayFile();
-      this._show("Select a PDF to get started.");
+      this._show(INITIAL_NOTE);
       this._refreshControls();
       this._input.focus();
     });
@@ -186,11 +218,17 @@ class SamsungIppPrintCard extends HTMLElement {
 
   disconnectedCallback() {
     this._invalidatePoll();
+    const unsent = this._input.files[0] && !this._busy;
+    this._releaseDocument();
+    if (unsent) {
+      this._displayFile();
+      if (!this._uncertain && !ACTIVE.has(this._state)) this._show(INITIAL_NOTE);
+    }
   }
 
   _refreshControls() {
     const active = ACTIVE.has(this._state);
-    this._print.disabled = !this._hass || !!this._busy || active || !!this._uncertain;
+    this._print.disabled = !this._hass || !!this._busy || active || !!this._uncertain || !this._printDocument();
     this._input.disabled = !!this._busy || !!this._uncertain || active;
     this._cancel.hidden = !active || !!this._cancelAttempted;
     this._cancel.disabled = !!this._busy;
@@ -201,7 +239,7 @@ class SamsungIppPrintCard extends HTMLElement {
       stopped: "Stopped", completed: "Completed", canceled: "Canceled", aborted: "Aborted",
       unknown: "Outcome unknown" };
     const label = this._uncertain ? "Outcome unknown"
-      : this._busy ? "Working" : this._statusFailures ? "Status unavailable"
+      : this._busy || this._prepareRequest ? "Working" : this._statusFailures ? "Status unavailable"
       : labels[this._state] || "No job";
     this._setText(this._statusLabel, this._translate(label));
   }
@@ -225,11 +263,89 @@ class SamsungIppPrintCard extends HTMLElement {
   }
 
   _displayFile(file) {
-    this._displayedFile = file ? { name: file.name, size: file.size } : undefined;
+    this._displayedFile = file ? { name: file.name, size: file.size, type: file.type } : undefined;
     this._fileName.textContent = file?.name || this._translate("No file selected");
     this._fileMeta.textContent = Number.isFinite(file?.size)
-      ? `PDF · ${(file.size / 1024).toLocaleString(this._language, { maximumFractionDigits: 1 })} KiB · ${this._translate("maximum 7 MiB")}`
-      : this._translate("One PDF · maximum 7 MiB");
+      ? `${documentType(file) === DOCX_TYPE ? "DOCX" : "PDF"} · ${(file.size / 1024).toLocaleString(this._language, { maximumFractionDigits: 1 })} KiB · ${this._translate("maximum 7 MiB")}`
+      : this._translate("PDF or DOCX · maximum 7 MiB");
+  }
+
+  _printDocument() {
+    const file = this._input.files[0];
+    if (this._prepared?.source === file) return this._prepared?.pdf;
+    return documentType(file) === PDF_TYPE ? file : undefined;
+  }
+
+  _discardPreparation() {
+    const pending = this._prepareRequest;
+    this._prepareRequest = undefined;
+    this._prepared = undefined;
+    pending?.abort();
+  }
+
+  _releaseDocument() {
+    this._discardPreparation();
+    this._input.value = "";
+  }
+
+  async _selectDocument() {
+    if (this._input.disabled) {
+      this._input.value = "";
+      return;
+    }
+    this._discardPreparation();
+    const file = this._input.files[0];
+    this._clearJob();
+    this._displayFile(file);
+    const type = documentType(file);
+    if (!file || type !== DOCX_TYPE) {
+      this._show(!file ? INITIAL_NOTE : type === PDF_TYPE
+        ? "PDF selected. Ready to send." : "Select a PDF or DOCX file.");
+      this._refreshControls();
+      return;
+    }
+    if (!file.size || file.size > MAX_DOCUMENT_BYTES || !this._hass) {
+      this._show(file.size > MAX_DOCUMENT_BYTES ? "The DOCX or resulting PDF exceeds 7 MiB."
+        : !this._hass ? "DOCX conversion is unavailable. You can still print a PDF."
+        : "DOCX could not be converted to PDF.");
+      this._refreshControls();
+      return;
+    }
+    const controller = new AbortController();
+    this._prepareRequest = controller;
+    this._show("Preparing DOCX…");
+    this._refreshControls();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.prepare);
+    let note = "DOCX could not be converted to PDF.";
+    try {
+      const response = await this._hass.fetchWithAuth(`${ROOT}/prepare`, {
+        method: "POST", body: file, signal: controller.signal, redirect: "error", cache: "no-store",
+        headers: { "Content-Type": DOCX_TYPE },
+      });
+      if (!response.ok) {
+        if (response.status === 413) note = "The DOCX or resulting PDF exceeds 7 MiB.";
+        if (response.status === 409) note = "Conversion is busy. Wait a moment and select the file again.";
+        if (response.status === 404 || response.status === 503) {
+          note = "DOCX conversion is unavailable. You can still print a PDF.";
+        }
+        return;
+      }
+      const pdf = await readBinary(response, PDF_TYPE, MAX_DOCUMENT_BYTES);
+      if (!(await pdf.slice(0, 1024).text()).includes("%PDF-")) return;
+      if (this._prepareRequest !== controller || controller.signal.aborted || this._input.files[0] !== file) return;
+      this._prepared = { source: file, pdf };
+      note = "DOCX converted to PDF. Ready to send.";
+    } catch {
+      // Preparation cannot submit a job; fail without touching print uncertainty.
+    } finally {
+      clearTimeout(timer);
+      if (this._prepareRequest === controller) {
+        this._prepareRequest = undefined;
+        if (!this._prepared) this._input.value = "";
+        this._show(note);
+        this._refreshControls();
+      }
+    }
   }
 
   _show(...parts) {
@@ -294,27 +410,28 @@ class SamsungIppPrintCard extends HTMLElement {
 
   async _submit() {
     const file = this._input.files[0];
-    if (!file || this._print.disabled) return;
+    const document = this._printDocument();
+    if (!file || !document || this._print.disabled) return;
     this._displayFile(file);
     this._clearJob();
     this._busy = true;
     this._refreshControls();
     this._show("Sending PDF…");
     const body = new FormData();
-    body.append("file", file);
+    body.append("file", document, "document.pdf");
     try {
       this._update(await this._request("/print", {
         method: "POST", body, redirect: "error",
       }, REQUEST_TIMEOUT.print));
       this._cancelAttempted = false;
-      this._input.value = "";
+      this._releaseDocument();
     } catch (error) {
       if (!error.safe || error.jobMayExist) {
         this._uncertain = true;
         const authFailure = error.status === 401 || error.status === 403;
         if (authFailure) this._show(MESSAGES.unknown, error.userMessage ?? error.message);
         else this._show(MESSAGES.unknown);
-        this._input.value = "";
+        this._releaseDocument();
       } else {
         this._show(error.userMessage ?? error.message);
       }

@@ -17,11 +17,13 @@ RUN printf '%s\n' \
     && printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        cups cups-ipp-utils python3 python3-cups \
+        cups cups-ipp-utils python3 python3-cups libreoffice-writer-nogui poppler-utils \
+        fonts-liberation fonts-crosextra-carlito fonts-dejavu-core libseccomp2 passwd \
+    && /usr/sbin/useradd --system --user-group --no-create-home --shell /usr/sbin/nologin samsung-docs \
     && for executable in /usr/sbin/cupsd /usr/sbin/lpadmin /usr/sbin/cupsenable \
         /usr/sbin/cupsaccept /usr/sbin/cupsfilter /usr/bin/ipptool \
         /usr/lib/cups/backend/ipp /usr/lib/cups/filter/rastertopwg \
-        /usr/lib/cups/filter/pdftopdf; do \
+        /usr/lib/cups/filter/pdftopdf /usr/bin/soffice /usr/bin/pdfinfo; do \
         test -x "$executable" || { printf 'Missing required executable: %s\n' "$executable" >&2; exit 1; }; \
     done \
     && { test -x /usr/lib/cups/filter/gstoraster || test -x /usr/lib/cups/filter/pdftoraster \
@@ -29,7 +31,7 @@ RUN printf '%s\n' \
     && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d
 
 COPY runtime/ /opt/ha-samsung-print/
-COPY custom_components/ha_samsung_ipp_print/ipp_wire.py custom_components/ha_samsung_ipp_print/LICENSE.ipp-print /opt/ha-samsung-print/
+COPY custom_components/ha_samsung_ipp_print/ipp_wire.py custom_components/ha_samsung_ipp_print/prepare_protocol.py custom_components/ha_samsung_ipp_print/LICENSE.ipp-print /opt/ha-samsung-print/
 RUN install -m 0755 /opt/ha-samsung-print/ipp-once /usr/lib/cups/backend/ipp \
     && /usr/bin/python3 -B -c 'import cups'
 ENTRYPOINT ["/usr/bin/python3", "-B", "/opt/ha-samsung-print/addon.py"]

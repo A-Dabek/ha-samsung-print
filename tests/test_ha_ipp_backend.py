@@ -76,6 +76,7 @@ def load_backend():
             return response
 
     web.json_response = JsonResponse
+    web.Response = types.SimpleNamespace
     aiohttp.web = web
 
     modules = {
@@ -161,6 +162,56 @@ class FakeRequest:
 
     async def multipart(self):
         return FakeReader(self.data)
+
+
+class PrepareProxyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_admin_can_prepare_and_output_is_exact(self):
+        prepare = backend.PrepareView
+        runtime = types.SimpleNamespace(host="printer.local")
+        document, pdf = b"private input", b"%PDF-1.7\nexact result"
+        request = FakeRequest(runtime, data=document, admin=False)
+        request.transport = types.SimpleNamespace(is_closing=lambda: False)
+        hass = request.app["hass"]
+        hass.data[backend.DOMAIN]["preparation_lock"] = asyncio.Lock()
+        class Headers(dict):
+            def getall(self, name, default):
+                return [self[name]] if name in self else default
+
+        docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        request.headers = Headers({"Content-Type": docx, "Content-Length": str(len(document))})
+        calls = []
+
+        async def chunks(data):
+            yield data[:4]
+            yield data[4:]
+
+        class Reply:
+            async def __aenter__(self):
+                return types.SimpleNamespace(
+                    status=200, headers={"Content-Type": "application/pdf"},
+                    content=types.SimpleNamespace(iter_chunked=lambda _: chunks(pdf)),
+                )
+
+            async def __aexit__(self, *_):
+                pass
+
+        def post(url, **kwargs):
+            calls.append((url, kwargs))
+            return Reply()
+
+        hass.session = types.SimpleNamespace(post=post)
+        request.content = types.SimpleNamespace(iter_chunked=lambda _: chunks(document))
+        denied = await prepare().post(request)
+        self.assertEqual(denied[0], 403)
+        self.assertEqual(calls, [])
+        request.admin = True
+        response = await prepare().post(request)
+        self.assertEqual(response.body, pdf)
+        self.assertEqual(response.headers, {"Cache-Control": "no-store"})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "http://printer.local:8631/v1/prepare")
+        self.assertEqual(calls[0][1]["data"], document)
+        self.assertFalse(calls[0][1]["allow_redirects"])
 
 
 class FakeClient:

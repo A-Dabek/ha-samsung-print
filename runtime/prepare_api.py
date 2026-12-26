@@ -1,5 +1,6 @@
 """Private, gateway-only document preparation listener."""
 
+import select
 import socketserver
 import threading
 import time
@@ -10,9 +11,23 @@ HEADER_LIMIT = 16384
 IO_TIMEOUT = 15
 
 
+class RequestStop:
+    def __init__(self, server, connection):
+        self.server = server
+        self.connection = connection
+
+    def is_set(self):
+        if self.server.stopping.is_set():
+            return True
+        # This one-request protocol expects no further data. Readability after
+        # the complete body means peer EOF or bytes outside that request.
+        readable, _, _ = select.select([self.connection], [], [], 0)
+        return bool(readable)
+
+
 class PrepareHandler(socketserver.BaseRequestHandler):
     def handle(self):
-        if self.client_address[0] != self.server.gateway:
+        if self.client_address[0] != self.server.gateway or self.server.stopping.is_set():
             return
         deadline = time.monotonic() + IO_TIMEOUT
         data = bytearray()
@@ -55,16 +70,21 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                 if not chunk:
                     return
                 body.extend(chunk)
+            stop = RequestStop(self.server, self.request)
             try:
                 from worker import PreparationError, convert_docx
 
-                pdf = convert_docx(bytes(body))
+                if stop.is_set():
+                    return
+                pdf = convert_docx(bytes(body), stop=stop)
                 if not isinstance(pdf, bytes) or len(pdf) > MAX_DOCUMENT_BYTES or not pdf.startswith(b"%PDF-"):
                     raise PreparationError()
             except Exception:
-                self.respond(503, b'{"message":"Document preparation unavailable"}', b"application/json")
+                if not stop.is_set():
+                    self.respond(503, b'{"message":"Document preparation unavailable"}', b"application/json")
                 return
-            self.respond(200, pdf, PDF_TYPE.encode())
+            if not stop.is_set():
+                self.respond(200, pdf, PDF_TYPE.encode())
         except (OSError, ValueError):
             return
 
@@ -82,21 +102,28 @@ class PrepareHandler(socketserver.BaseRequestHandler):
 
 class PrepareServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
-    daemon_threads = True
+    daemon_threads = False
     request_queue_size = 1
 
     def __init__(self, address, gateway):
         self.gateway = gateway
         self.slot = threading.BoundedSemaphore(1)
+        self.stopping = threading.Event()
+        self.connection_lock = threading.Lock()
+        self.connection = None
         super().__init__((address, PREPARE_PORT), PrepareHandler)
 
     def process_request(self, request, client_address):
-        if not self.slot.acquire(blocking=False):
+        if client_address[0] != self.gateway or self.stopping.is_set() or not self.slot.acquire(blocking=False):
             self.shutdown_request(request)
             return
+        with self.connection_lock:
+            self.connection = request
         try:
             super().process_request(request, client_address)
         except BaseException:
+            with self.connection_lock:
+                self.connection = None
             self.slot.release()
             raise
 
@@ -104,6 +131,8 @@ class PrepareServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         try:
             super().process_request_thread(request, client_address)
         finally:
+            with self.connection_lock:
+                self.connection = None
             self.slot.release()
 
     def handle_error(self, request, client_address):
@@ -118,6 +147,10 @@ def start(address, gateway):
 
 
 def close(server, thread):
+    server.stopping.set()
     server.shutdown()
+    with server.connection_lock:
+        if server.connection is not None:
+            server.shutdown_request(server.connection)
     server.server_close()
     thread.join()

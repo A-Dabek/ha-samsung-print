@@ -8,15 +8,23 @@ Karta przyjmuje jeden PDF do 7 MiB. Ścieżka pozostaje: **karta → Home Assist
 - **Niepotwierdzone:** pełna lista rozmiarów papieru, jakość i rozdzielczość, opcje druku oraz to, które parametry przechodzą całą ścieżkę. Atrybuty fizycznej drukarki i kolejki CUPS nie są równoważne.
 - **Przed odbiorem rozszerzeń:** na docelowym HAOS zapisać osobno przyjęcie przez CUPS i fizyczne wyjście poprawnej strony. Powtórzyć dla wielostronicowego PDF-u. Przy utraconej odpowiedzi potwierdzić brak ponownej wysyłki.
 
-## 1. Dokumenty Word: DOCX i DOC
+## 1. Dokumenty Word: DOCX
 
-**Word przed obrazami:** zacząć próby od `.docx`, potem objąć nimi starszy binarny `.doc`. Oba są w pierwszym etapie obsługi nowych formatów. Drukarka nie dostaje dokumentu Word: **Word → lokalna konwersja do PDF → podgląd → istniejący wydruk PDF**. Wczytany PDF nadal nie wymaga konwersji.
+**DOCX przed obrazami.** Starszy binarny `.doc` nie wchodzi w ten cykl. Drukarka dostaje wyłącznie PDF. W etapie 1 karta przygotowuje DOCX lokalnie; wydruk wymaga osobnego kliknięcia. Podgląd tego samego PDF-u dojdzie w etapie 3.
 
-- **Kandydat do prób:** LibreOffice w trybie headless w odizolowanym lokalnym konwerterze, poza procesem Home Assistant Core. Przed wyborem sprawdzić dostępność na ARM64, pamięć i czas konwersji na docelowym HAOS oraz czcionki. Układ może różnić się od Microsoft Word, zwłaszcza przy zastępowaniu czcionek. Podgląd jest częścią odbioru Worda, nie późniejszym dodatkiem.
+- **Do prób:** LibreOffice w trybie headless w odizolowanym lokalnym konwerterze, poza procesem Home Assistant Core. Sprawdzić dostępność na ARM64, pamięć i czas konwersji na docelowym HAOS oraz czcionki. Układ może różnić się od Microsoft Word, zwłaszcza przy zastępowaniu czcionek.
 - **Ograniczenia:** walidacja zawartości, nie samego rozszerzenia; nie przyjmować `.docm`, dokumentów szyfrowanych ani nieobsługiwanych odmian `.doc`. Konwerter bez dostępu do sieci, z osobnym katalogiem roboczym, bez wykonywania makr i otwierania ścieżek wskazanych przez dokument. Ograniczyć wejście, rozmiar po rozpakowaniu, liczbę stron, RAM, czas i liczbę równoległych konwersji. Starszy `.doc` włączyć dopiero po osobnej weryfikacji izolacji i próbach na nietypowych plikach. Pliki tymczasowe usuwać również po błędzie, nie logować ich treści ani nazw. Wynik nadal maks. 7 MiB PDF; błąd konwersji nie tworzy zadania.
-- **Odbiór:** dla obu formatów sprawdzić wielostronicowy dokument z polskimi znakami, tabelą i grafiką, podziały stron oraz zastępowanie czcionek. Sprawdzić dokument uszkodzony, zabezpieczony hasłem i próbkę z odwołaniem zewnętrznym. Konwersja i podgląd nie wysyłają zadania; dopiero „Drukuj” wysyła jeden dokładnie ten sam PDF. Potwierdzić układ na fizycznym wydruku.
+- **Odbiór:** sprawdzić wielostronicowy DOCX z polskimi znakami, tabelą i grafiką, podziały stron oraz zastępowanie czcionek. Sprawdzić dokument uszkodzony, zabezpieczony hasłem i próbkę z odwołaniem zewnętrznym. Konwersja nie wysyła zadania; dopiero „Drukuj PDF” wysyła jeden przygotowany PDF. Potwierdzić układ na fizycznym wydruku.
 
-## 2. Podgląd wydruku
+## 2. JPEG i PNG — po DOCX
+
+Jeden obraz na zadanie. Karta wytwarza lokalnie w przeglądarce jednostronicowy PDF: domyślnie A4, bez przycinania i zmiany proporcji, z uwzględnieniem orientacji EXIF oraz białym tłem pod przezroczystością. Oryginał nie trafia do Core; podgląd i druk wykorzystują gotowy PDF.
+
+- **Ograniczenia:** rozpoznać typ z zawartości, sprawdzić rozmiar i wymiary przed pełnym dekodowaniem, ustalić limit czasu na podstawie testu mobilnego. Bez usług zewnętrznych i CDN. PDF nadal maks. 7 MiB; limit rastra bez zmian.
+- **Odbiór:** JPEG z obrotem EXIF, PNG z przezroczystością, uszkodzony plik i zbyt duży obraz. Po poprawnej próbie jeden PDF w kolejce i jedna oczekiwana kartka; po błędzie zero żądań druku.
+- **Później:** osobno ocenić HEIC/WebP, TXT i inne formaty biurowe.
+
+## 3. Podgląd wydruku
 
 **Podgląd współdzielony przez Word i PDF renderuje dokładnie ten PDF, który ma zostać wysłany.** Dla pliku PDF bez przekształceń renderuje wczytany plik. Otwarcie podglądu nie wysyła żądania druku.
 
@@ -24,7 +32,7 @@ Karta przyjmuje jeden PDF do 7 MiB. Ścieżka pozostaje: **karta → Home Assist
 - **Spójność:** zmiana pliku lub opcji wpływających na układ unieważnia stary podgląd; karta używa jednego aktualnego wyniku przygotowania PDF-u. Błąd podglądu ma osobny komunikat. Podgląd pokazuje układ dokumentu, nie gwarantuje identycznych marginesów i odcieni na papierze ani sukcesu druku.
 - **Odbiór:** PDF kilkustronicowy, szybka zmiana dokumentu podczas renderowania i porównanie bajtów dokumentu pokazanego w podglądzie z wysłanym PDF-em. Brak połączeń z usługami zewnętrznymi; zwolnienie pamięci podglądu po zmianie dokumentu lub usunięciu karty.
 
-## 3. Format papieru i opcje M2020W
+## 4. Format papieru i opcje M2020W
 
 **Najpierw pomiar, potem kontrolki.** W diagnostyce wewnętrznej dodatku odczytać osobno możliwości fizycznej drukarki i kolejki CUPS. Nie publikować kolejki, nie rozszerzać dostępności operacji administracyjnych i nie umieszczać adresu drukarki ani pełnego zrzutu IPP w publicznej odpowiedzi.
 
@@ -39,11 +47,3 @@ Karta przyjmuje jeden PDF do 7 MiB. Ścieżka pozostaje: **karta → Home Assist
 - **Kontrakt:** jedna zweryfikowana lista opcji i wartości domyślnych z backendu; UI z niej buduje kontrolki, a Core odrzuca niedostępne wartości przed `Print-Job`. Lista ograniczona do wspólnych możliwości urządzenia, filtrów i polityki aplikacji; przy niedostępnej diagnostyce pozostawić dotychczasowy wydruk bez dodatkowych ustawień.
 - **Wąskie gardło:** [`runtime/ipp-once`](../runtime/ipp-once) przekazuje tylko strumień Apple Raster; [`runtime/send_urf.py`](../runtime/send_urf.py) buduje nowe `Print-Job` bez atrybutów opcji. Ustawienie z Core nie trafia automatycznie do drukarki. Dla każdej opcji jawnie wybrać właściciela: przygotowanie PDF, filtr CUPS albo allowlista typowanych atrybutów na ostatnim odcinku. Po zmianie zachować jeden `Print-Job` o stałej długości i brak ponowienia po niejednoznacznej odpowiedzi.
 - **Odbiór:** próbka IPP bez atrybutu, z nieobsługiwaną wartością i ze zmianą możliwości po konfiguracji; w każdej próbie UI i walidacja serwera używają tych samych reguł. Odbiornik testowy potwierdza parametry strumienia i pojedynczą wysyłkę; rzeczywisty M2020W potwierdza format papieru, orientację oraz działanie każdej włączonej opcji. Opcji ignorowanej po drodze nie publikować.
-
-## 4. JPEG i PNG — po Wordzie
-
-Jeden obraz na zadanie. Karta wytwarza lokalnie w przeglądarce jednostronicowy PDF: domyślnie A4, bez przycinania i zmiany proporcji, z uwzględnieniem orientacji EXIF oraz białym tłem pod przezroczystością. Oryginał nie trafia do Core; podgląd i druk wykorzystują gotowy PDF.
-
-- **Ograniczenia:** rozpoznać typ z zawartości, sprawdzić rozmiar i wymiary przed pełnym dekodowaniem, ustalić limit czasu na podstawie testu mobilnego. Bez usług zewnętrznych i CDN. PDF nadal maks. 7 MiB; limit rastra bez zmian.
-- **Odbiór:** JPEG z obrotem EXIF, PNG z przezroczystością, uszkodzony plik i zbyt duży obraz. Po poprawnej próbie jeden PDF w kolejce i jedna oczekiwana kartka; po błędzie zero żądań druku.
-- **Później:** osobno ocenić HEIC/WebP, TXT i inne formaty biurowe.

@@ -1,6 +1,7 @@
 """Bounded preparation proxy to the configured add-on."""
 
 import asyncio
+from contextlib import suppress
 
 import aiohttp
 from aiohttp import web
@@ -17,6 +18,44 @@ def error(message, status):
         status=status,
         headers={"Cache-Control": "no-store"},
     )
+
+
+async def until_disconnected(request, operation):
+    task = asyncio.create_task(operation)
+    try:
+        while True:
+            connection = request.transport
+            if connection is None or connection.is_closing():
+                raise ConnectionError
+            done, _ = await asyncio.wait((task,), timeout=0.25)
+            if done:
+                return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+async def fetch_pdf(session, host, document):
+    async with session.post(
+        f"http://{host}:{PREPARE_PORT}{PREPARE_PATH}",
+        data=document,
+        headers={"Content-Type": DOCX_TYPE},
+        timeout=aiohttp.ClientTimeout(total=TIMEOUT),
+        allow_redirects=False,
+    ) as response:
+        if (response.status != 200 or response.headers.get("Content-Type") != PDF_TYPE
+                or response.headers.get("Content-Encoding")):
+            raise ValueError
+        pdf = bytearray()
+        async for chunk in response.content.iter_chunked(65536):
+            pdf.extend(chunk)
+            if len(pdf) > MAX_DOCUMENT_BYTES:
+                raise ValueError
+        if not pdf.startswith(b"%PDF-"):
+            raise ValueError
+        return bytes(pdf)
 
 
 class PrepareView(HomeAssistantView):
@@ -53,24 +92,9 @@ class PrepareView(HomeAssistantView):
                     if state.get("runtime") is not runtime:
                         return error("Printer is not configured", 503)
                     session = async_get_clientsession(request.app["hass"])
-                    async with session.post(
-                        f"http://{runtime.host}:{PREPARE_PORT}{PREPARE_PATH}",
-                        data=bytes(document),
-                        headers={"Content-Type": DOCX_TYPE},
-                        timeout=aiohttp.ClientTimeout(total=TIMEOUT),
-                        allow_redirects=False,
-                    ) as response:
-                        if response.status != 200 or response.headers.get("Content-Type") != PDF_TYPE or response.headers.get("Content-Encoding"):
-                            return error("Document preparation unavailable", 502)
-                        pdf = bytearray()
-                        async for chunk in response.content.iter_chunked(65536):
-                            pdf.extend(chunk)
-                            if len(pdf) > MAX_DOCUMENT_BYTES:
-                                return error("Document preparation unavailable", 502)
+                    pdf = await until_disconnected(request, fetch_pdf(session, runtime.host, bytes(document)))
                     if state.get("runtime") is not runtime:
                         return error("Printer is not configured", 503)
-                    if not pdf.startswith(b"%PDF-"):
-                        return error("Document preparation unavailable", 502)
-                    return web.Response(body=bytes(pdf), content_type=PDF_TYPE, headers={"Cache-Control": "no-store"})
+                    return web.Response(body=pdf, content_type=PDF_TYPE, headers={"Cache-Control": "no-store"})
             except (aiohttp.ClientError, OSError, TimeoutError, ValueError):
                 return error("Document preparation unavailable", 502)

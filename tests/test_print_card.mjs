@@ -11,12 +11,15 @@ const contract = JSON.parse(readFileSync(new URL("./ipp/job-contract.json", impo
 const TOKEN = contract.token;
 const OTHER_TOKEN = "fedcba9876543210fedcba9876543210";
 const job = (job_id, state, job_token = TOKEN) => ({ job_id, state, job_token });
+const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
 function makeCard(replies) {
   const elements = new Map();
   const calls = [];
   const headers = [];
   const cacheModes = [];
+  const bodies = [];
+  const uploads = [];
   const timers = new Map();
   let nextTimer = 0;
   let Card;
@@ -53,7 +56,8 @@ function makeCard(replies) {
         };
       }
     },
-    FormData: class { append() {} },
+    Blob,
+    FormData: class { append(...args) { uploads.push(args); } },
     customElements: {
       get() {},
       define(name, constructor) {
@@ -75,14 +79,91 @@ function makeCard(replies) {
       calls.push([path, options?.method ?? "GET"]);
       headers.push(options?.headers);
       cacheModes.push(options?.cache);
+      bodies.push(options?.body);
       if (!replies.length) throw new Error("Unexpected request");
-      const { status, body } = await replies.shift();
+      const { status, body, response } = await replies.shift();
+      if (response) return response;
       return { status, ok: status < 300, json: async () => body };
     },
   };
-  elements.get("input").files = [{}];
-  return { card, calls, headers, cacheModes, timers, elements, status: () => elements.get(".status-note").textContent };
+  elements.get("input").files = [{ name: "test.pdf", type: "application/pdf" }];
+  card._refreshControls();
+  return { card, calls, headers, cacheModes, bodies, uploads, timers, elements,
+    status: () => elements.get(".status-note").textContent };
 }
+
+test("DOCX preparation only sends a canonical PDF on a separate explicit print", async () => {
+  const pdf = "%PDF-1.7\nsample";
+  const { card, calls, headers, bodies, uploads } = makeCard([
+    { response: new Response(pdf, { headers: { "Content-Type": "application/pdf" } }) },
+    { status: 201, body: job(42, "queued") },
+  ]);
+  const source = new File(["office input"], "private.docx");
+  card._input.files = [source];
+  await card._selectDocument();
+  assert.deepEqual(calls, [["/api/ha_samsung_ipp_print/prepare", "POST"]]);
+  assert.equal(card._print.disabled, false);
+  assert.equal(headers[0]["Content-Type"], DOCX);
+  assert.equal(bodies[0], source);
+  await card._submit();
+  assert.deepEqual(calls[1], ["/api/ha_samsung_ipp_print/print", "POST"]);
+  const [[name, converted, filename]] = uploads;
+  assert.equal(name, "file");
+  assert.equal(filename, "document.pdf");
+  assert.equal(await converted.text(), pdf);
+  assert.notEqual(converted, source);
+  assert.equal(card._prepared, undefined);
+});
+
+test("a stale DOCX conversion cannot replace a newer PDF selection", async () => {
+  let resolve;
+  const late = new Promise((done) => { resolve = done; });
+  const { card, calls, uploads } = makeCard([late, { status: 201, body: job(1, "queued") }]);
+  card._input.files = [new File(["office"], "late.docx")];
+  const preparing = card._selectDocument();
+  assert.equal(card._print.disabled, true);
+  const selected = new File(["%PDF-1.7\nnew"], "new.pdf");
+  card._input.files = [selected];
+  await card._selectDocument();
+  resolve({ response: new Response("%PDF-1.7\nold", { headers: { "Content-Type": "application/pdf" } }) });
+  await preparing;
+  await card._submit();
+  assert.equal(uploads[0][1], selected);
+  assert.equal(calls.length, 2);
+});
+
+test("unavailable, malformed or oversized conversion cannot print", async () => {
+  for (const response of [
+    new Response(null, { status: 503 }),
+    new Response("Not PDF", { headers: { "Content-Type": "application/pdf" } }),
+    new Response(new Uint8Array(7 * 1024 * 1024 + 1), { headers: { "Content-Type": "application/pdf" } }),
+  ]) {
+    const { card, calls } = makeCard([{ response }]);
+    card._input.files = [new File(["office"], "input.docx")];
+    await card._selectDocument();
+    assert.equal(card._print.disabled, true);
+    await card._submit();
+    assert.deepEqual(calls, [["/api/ha_samsung_ipp_print/prepare", "POST"]]);
+    assert.equal(card._uncertain, undefined);
+  }
+});
+
+test("busy conversion allows the same DOCX to be selected again without resubmitting print", async () => {
+  const { card, calls, status } = makeCard([
+    { status: 409 },
+    { response: new Response("%PDF-1.7\nresult", { headers: { "Content-Type": "application/pdf" } }) },
+  ]);
+  const original = new File(["office"], "repeat.docx");
+  card._input.files = [original];
+  await card._selectDocument();
+  assert.match(status(), /busy/i);
+  assert.equal(card._input.files.length, 0);
+  assert.equal(card._print.disabled, true);
+  card._input.files = [original];
+  await card._selectDocument();
+  assert.equal(card._print.disabled, false);
+  assert.deepEqual(calls, Array(2).fill(["/api/ha_samsung_ipp_print/prepare", "POST"]));
+});
 
 test("document and queue details remain visible while active controls are locked", async () => {
   const { card, elements } = makeCard([{ status: 201, body: job(42, "queued") }]);
@@ -163,7 +244,7 @@ test("acknowledging a known job lost on poll or cancel clears its presentation",
     elements.get(".acknowledge").onclick();
     assert.equal(elements.get(".status-label").textContent, "No job");
     assert.equal(elements.get(".file-name").textContent, "No file selected");
-    assert.equal(elements.get(".file-meta").textContent, "One PDF · maximum 7 MiB");
+    assert.equal(elements.get(".file-meta").textContent, "PDF or DOCX · maximum 7 MiB");
     assert.equal(elements.get(".job-id").textContent, "");
     assert.equal(elements.get("details").hidden, true);
   }
@@ -193,7 +274,7 @@ test("Polish language shows localized card copy and preserves backend rejection"
   card.hass = { ...card._hass, language: "pl-PL" };
   assert.equal(elements.get('[data-text="Print PDF"]').textContent, "Drukuj PDF");
   assert.equal(elements.get(".status-label").textContent, "Brak zadania");
-  assert.equal(elements.get(".file-meta").textContent, "Jeden PDF · maks. 7 MiB");
+  assert.equal(elements.get(".file-meta").textContent, "PDF lub DOCX · maks. 7 MiB");
   await card._submit();
   assert.equal(status(), "constructor");
 });

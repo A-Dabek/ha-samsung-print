@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import sys
 import threading
+import time
 import types
 import unittest
 from unittest.mock import patch
@@ -28,14 +29,12 @@ class PrepareApiTests(unittest.TestCase):
         self.thread.start()
 
     def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join()
+        api.close(self.server, self.thread)
 
     def test_prepares_pdf_without_printing(self):
         worker = types.ModuleType("worker")
         worker.PreparationError = ValueError
-        worker.convert_docx = lambda data: b"%PDF-1.7\n" + data
+        worker.convert_docx = lambda data, **_: b"%PDF-1.7\n" + data
         with patch.dict(sys.modules, {"worker": worker}):
             connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
             connection.request("POST", protocol.PREPARE_PATH, b"docx", {"Content-Type": protocol.DOCX_TYPE})
@@ -49,16 +48,18 @@ class PrepareApiTests(unittest.TestCase):
     def test_rejects_non_gateway(self):
         self.server.gateway = "192.0.2.1"
         connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
-        connection.request("POST", protocol.PREPARE_PATH, b"docx", {"Content-Type": protocol.DOCX_TYPE})
-        with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError)):
-            connection.getresponse()
-        connection.close()
+        try:
+            with self.assertRaises((http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError)):
+                connection.request("POST", protocol.PREPARE_PATH, b"docx", {"Content-Type": protocol.DOCX_TYPE})
+                connection.getresponse()
+        finally:
+            connection.close()
 
     def test_worker_failure_is_sanitized(self):
         worker = types.ModuleType("worker")
         worker.PreparationError = ValueError
 
-        def fail(_document):
+        def fail(_document, **_):
             raise ValueError("private document details")
 
         worker.convert_docx = fail
@@ -68,4 +69,35 @@ class PrepareApiTests(unittest.TestCase):
             response = connection.getresponse()
             self.assertEqual(response.status, 503)
             self.assertNotIn(b"private", response.read())
+            connection.close()
+
+    def test_disconnect_cancels_worker_and_releases_slot(self):
+        worker = types.ModuleType("worker")
+        worker.PreparationError = ValueError
+        entered = threading.Event()
+        observed_stop = threading.Event()
+
+        def convert(document, *, stop):
+            if document == b"first":
+                entered.set()
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    if stop.is_set():
+                        observed_stop.set()
+                        break
+                    time.sleep(0.01)
+                raise ValueError
+            return b"%PDF-1.7\nsecond"
+
+        worker.convert_docx = convert
+        with patch.dict(sys.modules, {"worker": worker}):
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+            connection.request("POST", protocol.PREPARE_PATH, b"first", {"Content-Type": protocol.DOCX_TYPE})
+            self.assertTrue(entered.wait(2))
+            connection.close()
+            self.assertTrue(observed_stop.wait(2))
+            self.assertTrue(self.server.slot.acquire(timeout=2))
+            self.server.slot.release()
+            connection.request("POST", protocol.PREPARE_PATH, b"second", {"Content-Type": protocol.DOCX_TYPE})
+            self.assertEqual(connection.getresponse().read(), b"%PDF-1.7\nsecond")
             connection.close()

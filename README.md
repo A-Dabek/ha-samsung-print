@@ -49,7 +49,7 @@ The button opens configuration; it does not install the integration. After confi
 
 The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom_components/ha_samsung_ipp_print/LICENSE.ipp-print). HACS installation uses a custom repository, not a listing in the default catalog. This preview has not been tested on live Home Assistant.
 
-Planned extensions: [image files, print preview, paper sizes and M2020W options](docs/roadmap-drukowania.md) (Polish).
+Planned extensions: [Word documents first, print preview, M2020W options, then image files](docs/roadmap-drukowania.md) (Polish).
 
 ### Diagnose an uncertain job
 

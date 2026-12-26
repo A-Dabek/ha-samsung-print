@@ -51,6 +51,8 @@ The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom
 
 The DOCX feature requires a matching add-on image with the local converter. Select a `.docx`, wait for conversion, then explicitly select **Print PDF**. Input and output are each limited to 7 MiB. Legacy `.doc` and `.docm` are not accepted. Layout can differ from Word when fonts are substituted; PDF printing works without the converter.
 
+Baseline single-scan JPEG and non-animated PNG stay in the browser. Progressive JPEG is not accepted. The card fits one image onto a portrait A4 page without cropping, flattens transparency on white, and sends only the resulting PDF when **Print PDF** is selected. Input is limited to 7 MiB, 16 megapixels and 8192 pixels on either side.
+
 Development order: [DOCX → JPEG/PNG → PDF preview → verified paper formats and options](docs/roadmap-drukowania.md) (Polish).
 
 ### Diagnose an uncertain job

@@ -7,6 +7,10 @@ const MAX_STATUS_FAILURES = 3;
 const MAX_DOCUMENT_BYTES = 7 * 1024 * 1024;
 const PDF_TYPE = "application/pdf";
 const DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const JPEG_TYPE = "image/jpeg";
+const PNG_TYPE = "image/png";
+const FILE_LIMIT_NOTE = "PDF, DOCX, JPEG or PNG · maximum 7 MiB";
+const SELECT_FORMAT_NOTE = "Select a PDF, DOCX, JPEG or PNG file.";
 const INITIAL_NOTE = "Select a document to get started.";
 // Allow for Core's upload/IPP deadlines and frontend overhead.
 const REQUEST_TIMEOUT = { prepare: 85_000, print: 185_000, poll: 15_000, cancel: 45_000 };
@@ -22,7 +26,7 @@ const MESSAGES = {
 };
 const POLISH = {
   "Document printing": "Drukowanie dokumentów", "Document": "Dokument",
-  "No file selected": "Nie wybrano pliku", "PDF or DOCX · maximum 7 MiB": "PDF lub DOCX · maks. 7 MiB",
+  "No file selected": "Nie wybrano pliku", [FILE_LIMIT_NOTE]: "PDF, DOCX, JPEG lub PNG · maks. 7 MiB",
   "maximum 7 MiB": "maks. 7 MiB", "Print PDF": "Drukuj PDF",
   "Cancel job": "Anuluj zadanie", "Check status": "Sprawdź status",
   "I checked the printer": "Drukarka sprawdzona", "Job details": "Szczegóły zadania",
@@ -39,7 +43,10 @@ const POLISH = {
   "DOCX could not be converted to PDF.": "Nie udało się przekonwertować DOCX do PDF-u.",
   "Conversion is busy. Wait a moment and select the file again.": "Konwerter jest zajęty. Odczekaj chwilę i wybierz plik ponownie.",
   "The DOCX or resulting PDF exceeds 7 MiB.": "DOCX lub wynikowy PDF przekracza 7 MiB.",
-  "Select a PDF or DOCX file.": "Wybierz plik PDF lub DOCX.",
+  [SELECT_FORMAT_NOTE]: "Wybierz plik PDF, DOCX, JPEG lub PNG.",
+  "Preparing image…": "Przygotowywanie obrazu…",
+  "Image converted to PDF. Ready to send.": "Przekonwertowano obraz do PDF-u. Możesz wysłać dokument.",
+  "Image conversion failed. Select a valid JPEG or PNG up to 7 MiB and 16 megapixels.": "Nie udało się przekonwertować obrazu. Wybierz poprawny JPEG lub PNG do 7 MiB i 16 megapikseli.",
   "Sending PDF…": "Wysyłanie PDF-u…",
   "Sign in to Home Assistant again.": "Zaloguj się ponownie do Home Assistant.",
   "An administrator account is required to print.": "Do drukowania wymagane jest konto administratora.",
@@ -61,6 +68,8 @@ function documentType(file) {
   if (!file) return undefined;
   if (/\.docx$/i.test(file.name) || file.type === DOCX_TYPE) return DOCX_TYPE;
   if (/\.pdf$/i.test(file.name) || file.type === PDF_TYPE) return PDF_TYPE;
+  if (/\.jpe?g$/i.test(file.name) || file.type === JPEG_TYPE) return JPEG_TYPE;
+  if (/\.png$/i.test(file.name) || file.type === PNG_TYPE) return PNG_TYPE;
   return undefined;
 }
 
@@ -139,8 +148,8 @@ class SamsungIppPrintCard extends HTMLElement {
           <label class="eyebrow" for="document" data-text="Document">Document</label>
           <div class="file-panel">
             <strong class="file-name">No file selected</strong>
-            <span class="file-meta">PDF or DOCX · maximum 7 MiB</span>
-            <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx" required>
+            <span class="file-meta">${FILE_LIMIT_NOTE}</span>
+            <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx,${JPEG_TYPE},.jpg,.jpeg,${PNG_TYPE},.png" required>
           </div>
           <div class="actions">
             <button type="submit" data-text="Print PDF">Print PDF</button>
@@ -265,27 +274,34 @@ class SamsungIppPrintCard extends HTMLElement {
   _displayFile(file) {
     this._displayedFile = file ? { name: file.name, size: file.size, type: file.type } : undefined;
     this._fileName.textContent = file?.name || this._translate("No file selected");
-    this._fileMeta.textContent = Number.isFinite(file?.size)
-      ? `${documentType(file) === DOCX_TYPE ? "DOCX" : "PDF"} · ${(file.size / 1024).toLocaleString(this._language, { maximumFractionDigits: 1 })} KiB · ${this._translate("maximum 7 MiB")}`
-      : this._translate("PDF or DOCX · maximum 7 MiB");
+    const label = { [DOCX_TYPE]: "DOCX", [PDF_TYPE]: "PDF", [JPEG_TYPE]: "JPEG", [PNG_TYPE]: "PNG" }[documentType(file)];
+    this._fileMeta.textContent = label && Number.isFinite(file?.size)
+      ? `${label} · ${(file.size / 1024).toLocaleString(this._language, { maximumFractionDigits: 1 })} KiB · ${this._translate("maximum 7 MiB")}`
+      : this._translate(FILE_LIMIT_NOTE);
   }
 
   _printDocument() {
     const file = this._input.files[0];
     if (this._prepared?.source === file) return this._prepared?.pdf;
-    return documentType(file) === PDF_TYPE ? file : undefined;
+    return this._checkedPdf === file ? file : undefined;
   }
 
   _discardPreparation() {
     const pending = this._prepareRequest;
     this._prepareRequest = undefined;
     this._prepared = undefined;
+    this._checkedPdf = undefined;
     pending?.abort();
   }
 
   _releaseDocument() {
     this._discardPreparation();
     this._input.value = "";
+  }
+
+  async _prepareImage(file, signal) {
+    const { preparePrintImage } = await import("./image-pdf.js");
+    return preparePrintImage(file, { maximum: MAX_DOCUMENT_BYTES, signal });
   }
 
   async _selectDocument() {
@@ -297,27 +313,58 @@ class SamsungIppPrintCard extends HTMLElement {
     const file = this._input.files[0];
     this._clearJob();
     this._displayFile(file);
-    const type = documentType(file);
-    if (!file || type !== DOCX_TYPE) {
-      this._show(!file ? INITIAL_NOTE : type === PDF_TYPE
-        ? "PDF selected. Ready to send." : "Select a PDF or DOCX file.");
-      this._refreshControls();
-      return;
-    }
-    if (!file.size || file.size > MAX_DOCUMENT_BYTES || !this._hass) {
-      this._show(file.size > MAX_DOCUMENT_BYTES ? "The DOCX or resulting PDF exceeds 7 MiB."
-        : !this._hass ? "DOCX conversion is unavailable. You can still print a PDF."
-        : "DOCX could not be converted to PDF.");
+    let type = documentType(file);
+    let isImage = type === JPEG_TYPE || type === PNG_TYPE;
+    const imageError = "Image conversion failed. Select a valid JPEG or PNG up to 7 MiB and 16 megapixels.";
+    if (!file || !type) {
+      this._show(!file ? INITIAL_NOTE : SELECT_FORMAT_NOTE);
       this._refreshControls();
       return;
     }
     const controller = new AbortController();
     this._prepareRequest = controller;
-    this._show("Preparing DOCX…");
+    this._refreshControls();
+    try {
+      const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
+      if (this._prepareRequest !== controller || controller.signal.aborted || this._input.files[0] !== file) return;
+      if (bytes[0] === 0xff && bytes[1] === 0xd8) type = JPEG_TYPE;
+      else if ([137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => bytes[i] === v)) type = PNG_TYPE;
+      isImage = type === JPEG_TYPE || type === PNG_TYPE;
+    } catch {
+      if (this._prepareRequest === controller) {
+        this._prepareRequest = undefined;
+        this._show(SELECT_FORMAT_NOTE);
+        this._refreshControls();
+      }
+      return;
+    }
+    if (type === PDF_TYPE) {
+      this._prepareRequest = undefined;
+      this._checkedPdf = file;
+      this._show("PDF selected. Ready to send.");
+      this._refreshControls();
+      return;
+    }
+    if (!file.size || file.size > MAX_DOCUMENT_BYTES || (!isImage && !this._hass)) {
+      this._prepareRequest = undefined;
+      this._show(isImage ? imageError : file.size > MAX_DOCUMENT_BYTES ? "The DOCX or resulting PDF exceeds 7 MiB."
+        : !this._hass ? "DOCX conversion is unavailable. You can still print a PDF."
+        : "DOCX could not be converted to PDF.");
+      this._refreshControls();
+      return;
+    }
+    this._show(isImage ? "Preparing image…" : "Preparing DOCX…");
     this._refreshControls();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.prepare);
-    let note = "DOCX could not be converted to PDF.";
+    let note = isImage ? imageError : "DOCX could not be converted to PDF.";
     try {
+      if (isImage) {
+        const pdf = await this._prepareImage(file, controller.signal);
+        if (this._prepareRequest !== controller || controller.signal.aborted || this._input.files[0] !== file) return;
+        this._prepared = { source: file, pdf };
+        note = "Image converted to PDF. Ready to send.";
+        return;
+      }
       const response = await this._hass.fetchWithAuth(`${ROOT}/prepare`, {
         method: "POST", body: file, signal: controller.signal, redirect: "error", cache: "no-store",
         headers: { "Content-Type": DOCX_TYPE },

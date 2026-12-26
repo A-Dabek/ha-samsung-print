@@ -21,6 +21,7 @@ Karta przyjmuje jeden PDF do 7 MiB. Ścieżka pozostaje: **karta → Home Assist
 Jeden obraz na zadanie. Karta wytwarza lokalnie w przeglądarce jednostronicowy PDF: domyślnie A4, bez przycinania i zmiany proporcji, z uwzględnieniem orientacji EXIF oraz białym tłem pod przezroczystością. Oryginał nie trafia do Core; podgląd i druk wykorzystują gotowy PDF.
 
 - **Ograniczenia:** rozpoznać typ z zawartości, sprawdzić rozmiar i wymiary przed pełnym dekodowaniem, ustalić limit czasu na podstawie testu mobilnego. Bez usług zewnętrznych i CDN. PDF nadal maks. 7 MiB; limit rastra bez zmian.
+- **JPEG:** obsługiwany jest 8-bitowy baseline Huffmana z jednym skanem obejmującym wszystkie składowe; JPEG progresywny, wieloskanowy i inne tryby kodowania są odrzucane.
 - **Odbiór:** JPEG z obrotem EXIF, PNG z przezroczystością, uszkodzony plik i zbyt duży obraz. Po poprawnej próbie jeden PDF w kolejce i jedna oczekiwana kartka; po błędzie zero żądań druku.
 - **Później:** osobno ocenić HEIC/WebP, TXT i inne formaty biurowe.
 

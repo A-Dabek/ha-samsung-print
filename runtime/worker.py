@@ -105,7 +105,34 @@ def configure(*, jail_only=False):
     raise OSError("No working document sandbox")
 
 
+@contextmanager
+def _writer_random():
+    # chroot has no devtmpfs. Keep the FIFO in the root-owned dev directory;
+    # only the parent writes, and closing the descriptor discards unused bytes.
+    path = JAIL / "dev/urandom"
+    if path.is_fifo():  # interrupted previous conversion
+        path.unlink()
+    os.mkfifo(path, 0o600)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+        try:
+            os.fchmod(fd, 0o444)
+            os.write(fd, os.urandom(4096))
+            yield fd
+        finally:
+            os.close(fd)
+    finally:
+        path.unlink()
+
+
 def _run_isolated(root, account, stop, operation="--docx"):
+    if _use_jail and operation == "--docx":
+        with _writer_random() as fd:
+            return _run_child(root, account, stop, operation, fd)
+    return _run_child(root, account, stop, operation, None)
+
+
+def _run_child(root, account, stop, operation, random_fd):
     home = Path("/work") if _use_jail else root
     env = {
         "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(home),
@@ -141,6 +168,11 @@ def _run_isolated(root, account, stop, operation="--docx"):
             try:
                 return proc.wait(timeout=min(0.25, elapsed))
             except subprocess.TimeoutExpired:
+                if random_fd is not None:
+                    try:
+                        os.write(random_fd, os.urandom(4096))
+                    except BlockingIOError:
+                        pass  # FIFO already full
                 continue
     finally:
         # Also terminate any converter helper left behind by a crash/timeout.

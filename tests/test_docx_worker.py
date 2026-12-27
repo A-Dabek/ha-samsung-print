@@ -1,6 +1,7 @@
 """Worker boundary tests; Writer execution itself requires the add-on image."""
 
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -62,6 +63,34 @@ class DocumentWorkerTests(unittest.TestCase):
             self.assertEqual(args[:5], ["/usr/sbin/chroot", "--userspec=42:42", "--groups=42", jail, sys.executable])
             self.assertEqual(start.call_args.kwargs["env"]["HOME"], "/work")
             self.assertEqual(start.call_args.kwargs["cwd"], "/")
+            self.assertEqual(start.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_chroot_writer_random_is_replenished_and_removed_on_failure(self):
+        with tempfile.TemporaryDirectory() as jail, patch.object(worker, "JAIL", Path(jail)), \
+                patch.object(worker, "_use_jail", True), patch.object(worker.subprocess, "Popen") as start, \
+                patch.object(worker.os, "killpg"), worker._workspace() as root:
+            (Path(jail) / "dev").mkdir()
+            device = Path(jail) / "dev/urandom"
+            samples = []
+
+            def wait(timeout=None):
+                if timeout is None:
+                    return 4
+                self.assertEqual(device.stat().st_mode & 0o777, 0o444)
+                fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+                try:
+                    samples.append(os.read(fd, 4096))
+                finally:
+                    os.close(fd)
+                if len(samples) == 1:
+                    raise subprocess.TimeoutExpired("writer", timeout)
+                return 4
+
+            start.return_value.wait.side_effect = wait
+            self.assertEqual(worker._run_isolated(root, worker.pwd.getpwnam("samsung-docs"), None), 4)
+            self.assertEqual([len(data) for data in samples], [4096, 4096])
+            self.assertNotEqual(*samples)
+            self.assertFalse(device.exists())
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.DEVNULL)
 
     def test_writer_restarts_once_only_on_profile_initialization(self):

@@ -44,6 +44,7 @@ RUN printf '%s\n' \
 COPY runtime/ /opt/ha-samsung-print/
 COPY custom_components/ha_samsung_ipp_print/ipp_wire.py custom_components/ha_samsung_ipp_print/prepare_protocol.py custom_components/ha_samsung_ipp_print/LICENSE.ipp-print /opt/ha-samsung-print/
 RUN install -m 0755 /opt/ha-samsung-print/ipp-once /usr/lib/cups/backend/ipp \
+    && ln -s urandom /opt/samsung-docs/dev/random \
     && cp -al /opt/ha-samsung-print /opt/samsung-docs/opt/ \
     && /usr/bin/python3 -B -c 'import cups' \
     && /usr/bin/python3 -B /opt/ha-samsung-print/pdf_layout.py \

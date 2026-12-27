@@ -64,6 +64,22 @@ class DocumentWorkerTests(unittest.TestCase):
             self.assertEqual(start.call_args.kwargs["cwd"], "/")
             self.assertEqual(start.call_args.kwargs["stderr"], subprocess.DEVNULL)
 
+    def test_writer_restarts_once_only_on_profile_initialization(self):
+        root = Path("/work")
+        restart = subprocess.CalledProcessError(81, worker.WRITER)
+        failure = subprocess.CalledProcessError(1, worker.WRITER)
+        with patch.object(worker.subprocess, "run") as run:
+            run.side_effect = [restart, None]
+            worker._export_pdf(root, root / "profile", root / "input.docx")
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(*run.call_args_list)
+            for errors in ([restart, restart], [failure]):
+                run.reset_mock()
+                run.side_effect = errors
+                with self.assertRaises(subprocess.CalledProcessError):
+                    worker._export_pdf(root, root / "profile", root / "input.docx")
+                self.assertEqual(run.call_count, len(errors))
+
     def test_preparation_fails_closed_without_confinement(self):
         with patch.object(worker, "_run_isolated", return_value=2):
             with self.assertRaisesRegex(worker.PreparationError, "^Document preparation is unavailable$"):

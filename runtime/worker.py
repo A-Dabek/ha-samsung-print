@@ -22,7 +22,8 @@ from prepare_protocol import MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_PREVIEW_BYTES, P
 WORKER_TIMEOUT = 35
 JAIL = Path("/opt/samsung-docs")
 _use_jail = False
-WRITER = "/usr/bin/soffice"
+OFFICE = Path("/usr/lib/libreoffice/program")
+WRITER = str(OFFICE / "soffice.bin")
 PDFINFO = "/usr/bin/pdfinfo"
 PDFTOPPM = "/usr/bin/pdftoppm"
 MAX_PREVIEW_EDGE = 1280
@@ -122,11 +123,14 @@ def _run_isolated(root, account, stop, operation="--docx"):
                 f"--groups={account.pw_gid}", str(JAIL), *args]
         identity = {}
         os.chown(root / "null", account.pw_uid, account.pw_gid)
+    diagnostics = operation == "--probe" or (
+        operation == "--docx" and os.environ.get("SAMSUNG_BUILD_CHECK") == "1"
+    )
     proc = subprocess.Popen(
         args, cwd="/" if _use_jail else root, env=env, **identity,
         start_new_session=True, umask=0o077, stdin=subprocess.DEVNULL,
         stdout=None if operation == "--probe" else subprocess.DEVNULL,
-        stderr=None if operation == "--probe" else subprocess.DEVNULL,
+        stderr=None if diagnostics else subprocess.DEVNULL,
     )
     try:
         deadline = time.monotonic() + WORKER_TIMEOUT
@@ -335,6 +339,25 @@ def _preview_child(root):
         return stage
 
 
+def _export_pdf(root, profile, source):
+    # Start Writer directly: the shell/oosplash launcher expects a normal
+    # system environment. Handle its first-profile restart request ourselves.
+    args = [WRITER, f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
+            "--nodefault", "--nolockcheck", "--convert-to", "pdf:writer_pdf_Export",
+            "--outdir", str(root), str(source)]
+    env = dict(os.environ, SAL_DISABLE_JAVA="1", LD_LIBRARY_PATH=str(OFFICE),
+               URE_BOOTSTRAP=(OFFICE / "fundamentalrc").as_uri())
+    for attempt in range(2):
+        try:
+            # The parent discards stderr except during the synthetic image test.
+            subprocess.run(args, cwd=OFFICE, env=env, check=True, stdin=subprocess.DEVNULL,
+                           stdout=sys.stderr, stderr=None)
+            return
+        except subprocess.CalledProcessError as exc:
+            if attempt or exc.returncode != 81:
+                raise
+
+
 def _convert_child(root):
     # Import project code before restricting filesystem reads to the workdir,
     # runtime libraries and fonts. Do not look at the document until confined.
@@ -353,12 +376,7 @@ def _convert_child(root):
         profile = root / "profile"
         (profile / "user").mkdir(parents=True)
         (profile / "user" / "registrymodifications.xcu").write_text(_PROFILE, encoding="utf-8")
-        subprocess.run(
-            [WRITER, f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
-             "--nodefault", "--nolockcheck", "--convert-to", "pdf:writer_pdf_Export",
-             "--outdir", str(root), str(source)],
-            check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        _export_pdf(root, profile, source)
         pdf = root / "input.pdf"
         if not _read_regular(pdf, MAX_DOCUMENT_BYTES).startswith(b"%PDF-"):
             return stage
@@ -371,7 +389,10 @@ def _convert_child(root):
             )
         _validate_pdf_info(_read_regular(info, 16 * 1024))
         return 0
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"prepare: {stage.name.lower()} {type(exc).__name__} "
+              f"exit={getattr(exc, 'returncode', None)} errno={getattr(exc, 'errno', None)}",
+              file=sys.stderr)
         return stage
 
 

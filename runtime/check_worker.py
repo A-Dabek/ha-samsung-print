@@ -1,6 +1,7 @@
 """Image-build smoke test using only synthetic input and the real confined tools."""
 
 from io import BytesIO
+import os
 from zipfile import ZipFile
 
 import worker
@@ -23,9 +24,20 @@ def sample():
 
 
 if __name__ == "__main__":
+    from pypdf import PdfWriter
+
+    os.environ["SAMSUNG_BUILD_CHECK"] = "1"
     worker.configure(jail_only=True)
-    pdf = worker.convert_docx(sample())
-    prepared = worker.layout_pdf(pdf, '["1",2,"portrait",90,5]')
+    document = PdfWriter()
+    document.add_blank_page(595, 842)
+    pdf = BytesIO()
+    document.write(pdf)
+    prepared = worker.layout_pdf(pdf.getvalue(), '["1",2,"portrait",90,5]')
     _, count = worker.render_preview(prepared, 2)
     if count != 2:
         raise ValueError("Unexpected page count")
+    print("prepare: PDF layout and preview OK", flush=True)
+    if not os.access(worker.WRITER, os.X_OK):
+        raise RuntimeError(f"Missing Writer executable: {worker.WRITER}")
+    worker.render_preview(worker.convert_docx(sample()), 1)
+    print("prepare: DOCX conversion and preview OK", flush=True)

@@ -270,6 +270,14 @@ class PrepareProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][0], "http://printer.local:8631/v1/prepare")
         self.assertEqual(calls[0][1]["data"], document)
         self.assertFalse(calls[0][1]["allow_redirects"])
+        header = "X-HA-Samsung-Layout"
+        request.headers["Content-Type"] = "application/pdf"
+        request.headers[header] = '["",11,"auto",100,0]'
+        self.assertEqual((await prepare().post(request))[0], 400)
+        self.assertEqual(len(calls), 1)
+        request.headers[header] = '["",2,"auto",100,0]'
+        self.assertEqual((await prepare().post(request)).body, pdf)
+        self.assertEqual(calls[1][1]["headers"][header], request.headers[header])
 
 
 class OptionsProxyTests(unittest.IsolatedAsyncioTestCase):

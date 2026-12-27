@@ -1,10 +1,14 @@
 """Conservative read-only projection of independent IPP snapshots."""
 
-from prepare_protocol import KNOWN_MEDIA
+from prepare_protocol import KNOWN_MEDIA, MEDIA_CHOICES
 
 
 def defaults(queue, physical):
     result = {"media_default": None, "sides_default": None}
+    for key, allowed in MEDIA_CHOICES.items():
+        lists = [snapshot.get(f"{key}-supported", []) for snapshot in (queue, physical)]
+        if all(0 < len(values) <= 256 for values in lists):
+            result[key] = sorted(allowed.intersection(*lists))
     for name, allowed in (("media", KNOWN_MEDIA), ("sides", {"one-sided"})):
         values = []
         for snapshot in (queue, physical):

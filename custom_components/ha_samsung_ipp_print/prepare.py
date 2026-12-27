@@ -12,9 +12,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
 from .prepare_protocol import (
-    DOCX_TYPE, JSON_TYPE, KNOWN_MEDIA, MAX_DOCUMENT_BYTES, MAX_OPTIONS_BYTES, MAX_PREVIEW_BYTES, OPTIONS_PATH,
+    DOCX_TYPE, JSON_TYPE, validate_options, MAX_DOCUMENT_BYTES, MAX_OPTIONS_BYTES, MAX_PREVIEW_BYTES, OPTIONS_PATH,
     PAGE_COUNT_HEADER, PAGE_HEADER, PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT,
-    PREVIEW_PATH, TIMEOUT, parse_page,
+    PREVIEW_PATH, TIMEOUT, parse_page, LAYOUT_HEADER, parse_layout,
 )
 
 OPTIONS_TIMEOUT = 15
@@ -45,11 +45,13 @@ async def until_disconnected(request, operation):
                 await task
 
 
-async def fetch_prepared(session, host, document, page):
+async def fetch_prepared(session, host, document, page, layout=None):
     preview = page is not None
     path = PREVIEW_PATH if preview else PREPARE_PATH
     content_type = PNG_TYPE if preview else PDF_TYPE
-    headers = {"Content-Type": PDF_TYPE if preview else DOCX_TYPE}
+    headers = {"Content-Type": PDF_TYPE if preview or layout else DOCX_TYPE}
+    if layout:
+        headers[LAYOUT_HEADER] = layout
     if preview:
         headers[PAGE_HEADER] = str(page)
     async with session.post(
@@ -94,7 +96,17 @@ class PrepareView(HomeAssistantView):
         if lock.locked():
             return error("Preparation is busy", 409)
         async with lock:
-            request_type = PDF_TYPE if self.preview else DOCX_TYPE
+            layouts = request.headers.getall(LAYOUT_HEADER, [])
+            layout = None
+            if layouts:
+                try:
+                    if self.preview or len(layouts) != 1:
+                        raise ValueError
+                    layout = layouts[0]
+                    parse_layout(layout)
+                except ValueError:
+                    return error("Invalid layout", 400)
+            request_type = PDF_TYPE if self.preview or layout else DOCX_TYPE
             if (request.headers.get("Content-Type") != request_type or request.headers.get("Content-Encoding")
                     or request.headers.get("Transfer-Encoding")):
                 return error("Invalid document request", 400)
@@ -125,7 +137,7 @@ class PrepareView(HomeAssistantView):
                     if state.get("runtime") is not runtime:
                         return error("Printer is not configured", 503)
                     session = async_get_clientsession(request.app["hass"])
-                    result = await until_disconnected(request, fetch_prepared(session, runtime.host, bytes(document), page))
+                    result = await until_disconnected(request, fetch_prepared(session, runtime.host, bytes(document), page, layout))
                     if state.get("runtime") is not runtime:
                         return error("Printer is not configured", 503)
                     return result
@@ -160,14 +172,7 @@ async def fetch_options(session, host):
             result = json.loads(data)
         except RecursionError as exc:
             raise ValueError from exc
-        if not isinstance(result, dict) or set(result) != {"media_default", "sides_default"}:
-            raise ValueError
-        media = result["media_default"]
-        if media is not None and (not isinstance(media, str) or media not in KNOWN_MEDIA):
-            raise ValueError
-        if result["sides_default"] not in (None, "one-sided"):
-            raise ValueError
-        return result
+        return validate_options(result)
 
 
 class OptionsView(HomeAssistantView):

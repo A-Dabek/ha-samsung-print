@@ -12,7 +12,7 @@ import time
 from prepare_protocol import (
     DOCX_TYPE, MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_PREVIEW_BYTES, PAGE_COUNT_HEADER, PAGE_HEADER,
     PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT, PREVIEW_PATH, parse_page,
-    OPTIONS_PATH, JSON_TYPE, KNOWN_MEDIA, MAX_OPTIONS_BYTES,
+    OPTIONS_PATH, JSON_TYPE, validate_options, MAX_OPTIONS_BYTES, LAYOUT_HEADER, parse_layout,
 )
 
 HEADER_LIMIT = 16384
@@ -78,6 +78,12 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                 if name in headers:
                     return
                 headers[name] = value.strip()
+            layout = headers.get(LAYOUT_HEADER.lower().encode())
+            if layout is not None:
+                if preview or options:
+                    return
+                layout = layout.decode("ascii")
+                parse_layout(layout)
             if options:
                 if (body or b"transfer-encoding" in headers or b"content-encoding" in headers
                         or headers.get(b"content-length", b"0") != b"0"
@@ -87,12 +93,7 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                 if stop.is_set():
                     return
                 try:
-                    result = self.server.options()
-                    if (not isinstance(result, dict)
-                            or set(result) != {"media_default", "sides_default"}
-                            or result["media_default"] not in KNOWN_MEDIA | {None}
-                            or result["sides_default"] not in {"one-sided", None}):
-                        raise ValueError
+                    result = validate_options(self.server.options())
                     payload = json.dumps(result, separators=(",", ":")).encode()
                     if len(payload) > MAX_OPTIONS_BYTES:
                         raise ValueError
@@ -111,7 +112,7 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                 return
             length = headers.get(b"content-length", b"")
             if (not length.isdigit() or len(length) > 10
-                    or headers.get(b"content-type") != (PDF_TYPE if preview else DOCX_TYPE).encode()
+                    or headers.get(b"content-type") != (PDF_TYPE if preview or layout else DOCX_TYPE).encode()
                     or b"transfer-encoding" in headers or b"content-encoding" in headers):
                 return
             size = int(length)
@@ -138,9 +139,12 @@ class PrepareHandler(socketserver.BaseRequestHandler):
                             or not page <= count <= MAX_PAGES):
                         raise ValueError
                 else:
-                    from worker import convert_docx
-
-                    result = convert_docx(bytes(body), stop=stop)
+                    if layout:
+                        from worker import layout_pdf
+                        result = layout_pdf(bytes(body), layout, stop=stop)
+                    else:
+                        from worker import convert_docx
+                        result = convert_docx(bytes(body), stop=stop)
                     if (not isinstance(result, bytes) or len(result) > MAX_DOCUMENT_BYTES
                             or not result.startswith(b"%PDF-")):
                         raise ValueError

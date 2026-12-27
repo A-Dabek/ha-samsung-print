@@ -24,6 +24,29 @@ with patch.dict(sys.modules, {"prepare_protocol": protocol}):
 
 
 class PrepareApiTests(unittest.TestCase):
+    def test_layout_validation(self):
+        self.assertEqual(protocol.parse_layout('["1-2,4",2,"auto",80,5]', 4),
+                         ([1, 2, 4], 2, "auto", 80, 5))
+        for raw in ('["2-1",1,"auto",100,0]', '["1,1",1,"auto",100,0]',
+                    '["5",1,"auto",100,0]', '["",true,"auto",100,0]',
+                    '["",1,"auto",101,0]', '["",1,"auto",100,-1]'):
+            with self.assertRaises(ValueError):
+                protocol.parse_layout(raw, 4)
+        with self.assertRaises(ValueError):
+            protocol.parse_layout('["",2,"auto",100,0]', 100)
+
+    def test_layout_routes_pdf_to_worker(self):
+        layout = '["2",2,"portrait",90,5]'
+        def transform(data, raw, *, stop):
+            self.assertEqual((data, raw), (b"%PDF-original", layout))
+            return b"%PDF-result"
+        with patch.dict(sys.modules, {"worker": types.SimpleNamespace(layout_pdf=transform)}):
+            connection = http.client.HTTPConnection(*self.server.server_address, timeout=2)
+            self.addCleanup(connection.close)
+            connection.request("POST", protocol.PREPARE_PATH, b"%PDF-original",
+                               {"Content-Type": protocol.PDF_TYPE, protocol.LAYOUT_HEADER: layout})
+            self.assertEqual(connection.getresponse().read(), b"%PDF-result")
+
     def setUp(self):
         with patch.object(api, "PREPARE_PORT", 0), patch("builtins.print") as log:
             self.server, self.thread = api.start(IPv4Address("127.0.0.1"), IPv4Address("127.0.0.1"))

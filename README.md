@@ -55,7 +55,9 @@ Baseline single-scan JPEG and non-animated PNG stay in the browser. Progressive 
 
 **Preview** renders the selected page of exactly the PDF that **Print PDF** would send. It requires the matching add-on and does not create a CUPS job. The preview shows document layout, not the printer's physical margins; previews are limited to documents up to 100 pages and 7 MiB.
 
-**Check paper defaults** reads the live queue and physical printer separately. It reports A4 and one-sided printing only when both report those defaults as supported. It does not change settings or create a print job. Format overrides and additional controls are not enabled until the CUPS filter, Apple Raster stream and physical output are verified together.
+**Print options** → **Apply options** prepares a new PDF without printing. Enter ascending page ranges (e.g. `1-3,5`) or leave blank for all pages. Up to 10 collated copies are combined in one job (100 input and output pages maximum, 7 MiB per PDF). Page selection and copies alone preserve page sizes. Changing orientation, scale (10–100% of fit) or margins (0–40 mm) centers the content on A4. Preview before printing. Selecting another file resets the options.
+
+**Check paper defaults** reads the live queue and physical printer separately. It reports shared supported defaults (A4 and one-sided) and recognized common sizes, types and sources. These lists do not establish which combinations work. Physical paper overrides require verification through CUPS, Apple Raster and the device.
 
 Development order: [DOCX → JPEG/PNG → PDF preview → verified paper formats and options](docs/roadmap-drukowania.md) (Polish).
 

@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 import socket
 from urllib.parse import urlsplit
 
-from ipp_wire import build_media_probe, decode_response
+from ipp_wire import MEDIA_ATTRIBUTES, build_media_probe, decode_response
 from media_policy import defaults
 
 
@@ -36,9 +36,8 @@ def snapshot(connection, uri, path):
     if len(groups) != 1:
         raise ValueError("invalid printer group")
     group = groups[0]
-    names = ("media-default", "media-supported", "sides-default", "sides-supported")
     result = {}
-    for name in names:
+    for name in MEDIA_ATTRIBUTES:
         values = group.attributes.get(name, [])
         if group.value_tags.get(name, []) != [0x44] * len(values):
             raise ValueError("invalid keyword tag")

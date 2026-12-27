@@ -30,6 +30,15 @@ const MESSAGES = {
   unknown: "Print outcome unknown. Check the printer before sending again.",
 };
 const POLISH = {
+  "Print options": "Opcje wydruku", "Pages (empty = all)": "Strony (puste = wszystkie)",
+  "Shared sizes": "Wspólne formaty", "Paper types": "Rodzaje papieru", "Sources": "Podajniki",
+  "Copies (1–10)": "Kopie (1–10)", "Orientation": "Orientacja",
+  "Automatic": "Automatyczna", "Portrait A4": "A4 pionowo", "Landscape A4": "A4 poziomo",
+  "Scale (% of fit)": "Skala (% dopasowania)", "Margin (mm)": "Margines (mm)",
+  "Apply options": "Zastosuj opcje", "Reset options": "Przywróć domyślne",
+  "Apply options before printing.": "Zastosuj opcje przed drukiem.",
+  "Preparing pages…": "Przygotowywanie stron…", "Pages ready.": "Strony gotowe.",
+  "Check the page range and settings (max. 100 output pages, 7 MiB).": "Sprawdź zakres stron i ustawienia (maks. 100 stron po złożeniu, 7 MiB).",
   "Document printing": "Drukowanie dokumentów", "Document": "Dokument",
   "No file selected": "Nie wybrano pliku", [FILE_LIMIT_NOTE]: "PDF, DOCX, JPEG lub PNG · maks. 7 MiB",
   "maximum 7 MiB": "maks. 7 MiB", "Print PDF": "Drukuj PDF",
@@ -154,6 +163,9 @@ class SamsungIppPrintCard extends HTMLElement {
         .preview-image { display: block; width: auto; max-width: 100%; max-height: 65vh; margin: 8px auto; }
         .preview-note { margin: 0; color: var(--secondary-text-color); }
         .paper-panel { margin-top: 12px; }
+        .layout { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(140px,100%),1fr)); gap: 10px; margin: 14px 0; padding: 10px; border: 1px solid var(--divider-color); border-radius: 9px; min-width: 0; }
+        .layout label { font-size: .82rem; min-width: 0; }
+        .layout input, .layout select { display: block; width: 100%; padding: 8px; margin-top: 4px; background: var(--card-background-color); color: inherit; border: 1px solid var(--divider-color); border-radius: 6px; }
         .paper-note { margin: 6px 0 0; overflow-wrap: anywhere; color: var(--secondary-text-color); font-size: .85rem; }
         @media (max-width: 470px) { .hero, form { padding-left: 16px; padding-right: 16px; } }
       </style>
@@ -173,6 +185,20 @@ class SamsungIppPrintCard extends HTMLElement {
             <span class="file-meta">${FILE_LIMIT_NOTE}</span>
             <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx,${JPEG_TYPE},.jpg,.jpeg,${PNG_TYPE},.png" required>
           </div>
+          <fieldset class="layout">
+            <legend data-text="Print options">Print options</legend>
+            <label><span data-text="Pages (empty = all)"></span><input class="ranges" placeholder="1-3,5" maxlength="400"></label>
+            <label><span data-text="Copies (1–10)"></span><input class="copies" type="number" min="1" max="10" required></label>
+            <label><span data-text="Orientation"></span><select class="orientation">
+              <option value="auto" data-text="Automatic"></option>
+              <option value="portrait" data-text="Portrait A4"></option>
+              <option value="landscape" data-text="Landscape A4"></option>
+            </select></label>
+            <label><span data-text="Scale (% of fit)"></span><input class="scale" type="number" min="10" max="100" required></label>
+            <label><span data-text="Margin (mm)"></span><input class="margin" type="number" min="0" max="40" required></label>
+            <button type="button" class="apply" data-text="Apply options"></button>
+            <button type="button" class="reset-layout" data-text="Reset options"></button>
+          </fieldset>
           <div class="actions">
             <button type="submit" data-text="Print PDF">Print PDF</button>
             <button type="button" class="preview-toggle" aria-controls="preview-panel" aria-expanded="false" data-text="Preview">Preview</button>
@@ -221,6 +247,22 @@ class SamsungIppPrintCard extends HTMLElement {
     this._prepareRetry = this.shadowRoot.querySelector(".prepare-retry");
     this._paperCheck = this.shadowRoot.querySelector(".paper-check");
     this._paperNote = this.shadowRoot.querySelector(".paper-note");
+    this._layout = this.shadowRoot.querySelector(".layout");
+    this._fields = ["ranges", "copies", "orientation", "scale", "margin"].map(name => this.shadowRoot.querySelector(`.${name}`));
+    this._apply = this.shadowRoot.querySelector(".apply");
+    this._apply.addEventListener("click", () => void this._applyLayout());
+    this._layout.addEventListener("input", () => {
+      this._closePreview();
+      this._layoutPdf = undefined;
+      this._show(this._settings() ? "Apply options before printing." : "Pages ready.");
+      this._refreshControls();
+    });
+    this.shadowRoot.querySelector(".reset-layout").addEventListener("click", () => {
+      this._resetLayout();
+      this._show("Pages ready.");
+      this._refreshControls();
+    });
+    this._resetLayout();
     this._statusFailures = 0;
     this._pollGeneration = 0;
     this._statusParts = [INITIAL_NOTE];
@@ -282,7 +324,7 @@ class SamsungIppPrintCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 3;
+    return 8;
   }
 
   connectedCallback() {
@@ -309,6 +351,8 @@ class SamsungIppPrintCard extends HTMLElement {
     this._paperCheck.disabled = !this._hass || !!this._paperRequest || !!this._prepareRequest || !!this._previewRequest;
     this._refreshPaperNote();
     this._input.disabled = !!this._busy || !!this._uncertain || active;
+    this._layout.disabled = this._input.disabled || !this._basePdf() || !!this._prepareRequest;
+    this._apply.disabled = this._layout.disabled || !this._settings() || !!this._printDocument();
     this._prepareRetry.hidden = this._input.disabled || !this._retrySource || this._retrySource !== this._input.files[0];
     this._cancel.hidden = !active || !!this._cancelAttempted;
     this._cancel.disabled = !!this._busy;
@@ -351,14 +395,63 @@ class SamsungIppPrintCard extends HTMLElement {
       : this._translate(FILE_LIMIT_NOTE);
   }
 
-  _printDocument() {
+  _basePdf() {
     const file = this._input.files[0];
     if (this._prepared?.source === file) return this._prepared?.pdf;
     return this._checkedPdf === file ? file : undefined;
   }
 
-  _discardPreparation() {
+  _resetLayout() {
     this._closePreview();
+    this._layoutPdf = undefined;
+    this._fields.forEach((field, i) => { field.value = ["", "1", "auto", "100", "0"][i]; });
+  }
+
+  _settings() {
+    const [range, copies, orientation, scale, margin] = this._fields.map(field => field.value);
+    if (!range.trim() && copies === "1" && orientation === "auto" && scale === "100" && margin === "0") return "";
+    return JSON.stringify([range.trim().replace(/ *, */g, ","), Number(copies), orientation, Number(scale), margin === "" ? null : Number(margin)]);
+  }
+
+  _printDocument() {
+    const source = this._basePdf(), settings = this._settings();
+    if (!settings) return source;
+    if (source && this._layoutPdf?.source === source && this._layoutPdf.settings === settings) return this._layoutPdf.pdf;
+  }
+
+  async _applyLayout() {
+    if (this._apply.disabled) return;
+    const source = this._basePdf(), settings = this._settings();
+    const controller = new AbortController();
+    this._prepareRequest = controller;
+    this._show("Preparing pages…");
+    this._refreshControls();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.prepare);
+    try {
+      const response = await this._hass.fetchWithAuth(`${ROOT}/prepare`, {
+        method: "POST", body: source, signal: controller.signal, redirect: "error", cache: "no-store",
+        headers: { "Content-Type": PDF_TYPE, "X-HA-Samsung-Layout": settings },
+      });
+      if (!response.ok) throw new Error();
+      const pdf = await readBinary(response, PDF_TYPE, MAX_DOCUMENT_BYTES);
+      if (!(await pdf.slice(0, 5).text()).startsWith("%PDF-")) throw new Error();
+      controller.signal.throwIfAborted();
+      if (this._prepareRequest !== controller || source !== this._basePdf() || settings !== this._settings()) return;
+      this._layoutPdf = { source, settings, pdf };
+      this._show("Pages ready.");
+    } catch {
+      if (this._prepareRequest === controller) this._show("Check the page range and settings (max. 100 output pages, 7 MiB).");
+    } finally {
+      clearTimeout(timer);
+      if (this._prepareRequest === controller) {
+        this._prepareRequest = undefined;
+        this._refreshControls();
+      }
+    }
+  }
+
+  _discardPreparation() {
+    this._resetLayout();
     const pending = this._prepareRequest;
     this._prepareRequest = undefined;
     this._prepared = undefined;
@@ -393,6 +486,9 @@ class SamsungIppPrintCard extends HTMLElement {
       const { media_default: media, sides_default: sides } = output;
       const size = media ? media.split("_")[1].toUpperCase() : "";
       const parts = [size && `${this._translate("Paper format")}: ${size}`, sides && this._translate("One-sided")].filter(Boolean);
+      for (const [key, label] of [["media", "Shared sizes"], ["media-type", "Paper types"], ["media-source", "Sources"]]) {
+        if (output[key]?.length) parts.push(`${this._translate(label)}: ${output[key].join(", ")}`);
+      }
       text = parts.length
         ? `${parts.join(" · ")}. ${this._translate("Read-only; printing uses the queue defaults.")}`
         : this._translate("No matching defaults reported by the queue and printer.");
@@ -429,7 +525,7 @@ class SamsungIppPrintCard extends HTMLElement {
           || !(sides === null || sides === "one-sided")) throw new Error("Unexpected paper settings");
       if (this._paperRequest !== controller) return;
       controller.signal.throwIfAborted();
-      this._paperDefaults = { media_default: media, sides_default: sides };
+      this._paperDefaults = result;
       this._paperMessage = undefined;
     } catch {
       if (this._paperRequest === controller) this._paperMessage = "Paper defaults unavailable. Printing is unchanged.";

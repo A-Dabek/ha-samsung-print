@@ -17,7 +17,7 @@ RUN printf '%s\n' \
     && printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
     && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        cups cups-ipp-utils python3 python3-cups libreoffice-writer-nogui poppler-utils \
+        cups cups-ipp-utils python3 python3-cups python3-pypdf libreoffice-writer-nogui poppler-utils \
         fonts-liberation fonts-crosextra-carlito fonts-dejavu-core libseccomp2 passwd \
     && /usr/sbin/useradd --system --user-group --no-create-home --shell /usr/sbin/nologin samsung-docs \
     && for executable in /usr/sbin/cupsd /usr/sbin/lpadmin /usr/sbin/cupsenable \
@@ -33,5 +33,6 @@ RUN printf '%s\n' \
 COPY runtime/ /opt/ha-samsung-print/
 COPY custom_components/ha_samsung_ipp_print/ipp_wire.py custom_components/ha_samsung_ipp_print/prepare_protocol.py custom_components/ha_samsung_ipp_print/LICENSE.ipp-print /opt/ha-samsung-print/
 RUN install -m 0755 /opt/ha-samsung-print/ipp-once /usr/lib/cups/backend/ipp \
-    && /usr/bin/python3 -B -c 'import cups'
+    && /usr/bin/python3 -B -c 'import cups' \
+    && /usr/bin/python3 -B /opt/ha-samsung-print/pdf_layout.py
 ENTRYPOINT ["/usr/bin/python3", "-B", "/opt/ha-samsung-print/addon.py"]

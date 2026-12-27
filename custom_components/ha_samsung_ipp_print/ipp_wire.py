@@ -53,11 +53,14 @@ def build_printer_probe(printer_uri: str) -> bytes:
     )
 
 
+MEDIA_ATTRIBUTES = ("media-default", "media-supported", "sides-default", "sides-supported",
+                    "media-type-supported", "media-source-supported")
+
+
 def build_media_probe(printer_uri: str) -> bytes:
-    names = (b"media-default", b"media-supported", b"sides-default", b"sides-supported")
     extra = b"".join(
-        _attr(0x44, b"requested-attributes" if index == 0 else b"", name)
-        for index, name in enumerate(names)
+        _attr(0x44, b"requested-attributes" if index == 0 else b"", name.encode())
+        for index, name in enumerate(MEDIA_ATTRIBUTES)
     )
     return _request(0x000B, printer_uri, extra)
 

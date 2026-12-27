@@ -40,6 +40,7 @@ class Failure(IntEnum):
     PDFINFO = 5
     RENDER = 6
     TIMEOUT = 7
+    LAYOUT = 8
 
 
 class PreparationError(Exception):
@@ -99,22 +100,35 @@ def _run_isolated(root, account, stop, operation="--docx"):
 
 
 def convert_docx(document: bytes, *, stop=None) -> bytes:
+    return _prepare_pdf(document, stop)
+
+
+def layout_pdf(document, layout, *, stop=None):
+    return _prepare_pdf(document, stop, layout)
+
+
+def _prepare_pdf(document, stop, layout=None):
     if not document or len(document) > MAX_DOCUMENT_BYTES:
         raise PreparationError("Document is empty or exceeds the preparation limit")
     try:
         account = pwd.getpwnam("samsung-docs")
         with tempfile.TemporaryDirectory(prefix="samsung-docx-", dir="/tmp") as name:
             root = Path(name)
-            source = root / "input.docx"
+            source = root / ("source.pdf" if layout else "input.docx")
             source.write_bytes(document)
             source.chmod(0o400)
             os.chown(source, account.pw_uid, account.pw_gid)
             os.chown(root, account.pw_uid, account.pw_gid)
-            code = _run_isolated(root, account, stop)
+            if layout:
+                (root / "layout").write_text(layout, encoding="ascii")
+                os.chown(root / "layout", account.pw_uid, account.pw_gid)
+                code = _run_isolated(root, account, stop, "--layout")
+            else:
+                code = _run_isolated(root, account, stop)
             if code == Failure.CONFINEMENT:
                 raise PreparationError("Document preparation is unavailable", code)
             if code:
-                raise PreparationError("DOCX could not be converted to PDF", code)
+                raise PreparationError("Document could not be prepared", code)
             pdf = _read_regular(root / "input.pdf", MAX_DOCUMENT_BYTES)
             if not pdf.startswith(b"%PDF-"):
                 raise ValueError("Invalid worker PDF")
@@ -315,7 +329,24 @@ def _convert_child(root):
         return stage
 
 
+def _layout_child(root):
+    from pdf_layout import transform
+    from worker_sandbox import confine
+
+    try:
+        confine(root)
+    except (OSError, ValueError):
+        return Failure.CONFINEMENT
+    try:
+        transform(root / "source.pdf", root / "input.pdf", _read_regular(root / "layout", 512).decode("ascii"))
+        return 0
+    except Exception:
+        return Failure.LAYOUT
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--layout"]:
+        sys.exit(_layout_child(Path.cwd()))
     if sys.argv[1:] == ["--docx"]:
         sys.exit(_convert_child(Path.cwd()))
     if sys.argv[1:] == ["--preview"]:

@@ -44,7 +44,8 @@ async function makeCard(replies) {
                  setAttribute(name, value) { this[name] = value; },
                  removeAttribute(name) { delete this[name]; },
                 focus() {},
-                set value(value) { if (value === "") this.files = []; },
+                get value() { return this._value; },
+                set value(value) { this._value = value; if (value === "") this.files = []; },
               });
             }
             return elements.get(selector);
@@ -105,6 +106,46 @@ function previewResponse(count = 2) {
     headers: { "Content-Type": "image/png", "X-HA-Samsung-Page-Count": String(count) },
   });
 }
+
+test("layout must be applied and the exact result is previewed and printed once", async () => {
+  const { card, calls, elements, headers, bodies, uploads } = await makeCard([
+    { response: new Response("%PDF-1.7\nlayout", { headers: { "Content-Type": "application/pdf" } }) },
+    { response: previewResponse(4) },
+    { status: 201, body: job(42, "queued") },
+  ]);
+  const source = card._printDocument();
+  elements.get(".ranges").value = "1, 3";
+  elements.get(".copies").value = "2";
+  elements.get(".orientation").value = "landscape";
+  elements.get(".layout").oninput();
+  await card._submit();
+  assert.equal(calls.length, 0);
+  await card._applyLayout();
+  assert.equal(bodies[0], source);
+  assert.equal(headers[0]["X-HA-Samsung-Layout"], '["1,3",2,"landscape",100,0]');
+  await card._showPreview(1);
+  assert.equal(await bodies[1].text(), "%PDF-1.7\nlayout");
+  await card._submit();
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0][1], bodies[1]);
+  assert.equal(calls.length, 3);
+});
+
+test("failed layout closes the old preview and never silently prints the source", async () => {
+  const { card, elements, uploads, revoked } = await makeCard([
+    { response: previewResponse() }, { status: 502 },
+  ]);
+  const source = card._printDocument();
+  await card._showPreview(1);
+  elements.get(".ranges").value = "9-1";
+  elements.get(".layout").oninput();
+  assert.equal(revoked.length, 1);
+  await card._applyLayout();
+  await card._submit();
+  assert.equal(uploads.length, 0);
+  elements.get(".reset-layout").onclick();
+  assert.equal(card._printDocument(), source);
+});
 
 test("paper defaults are read-only and do not change submitted bytes or headers", async () => {
   const { card, calls, headers, uploads, elements } = await makeCard([

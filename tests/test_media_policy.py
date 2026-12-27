@@ -27,11 +27,21 @@ class MediaPolicyTests(unittest.TestCase):
         }
         self.assertEqual(policy.defaults(snapshot, snapshot), {
             "media_default": "iso_a4_210x297mm", "sides_default": "one-sided",
+            "media": ["iso_a4_210x297mm"],
         })
         other = dict(snapshot, **{"media-supported": [], "sides-default": ["two-sided-long-edge"]})
         self.assertEqual(policy.defaults(snapshot, other), {
             "media_default": None, "sides_default": None,
         })
+
+    def test_capabilities_only_include_shared_allowlisted_values(self):
+        queue = {"media-type-supported": ["labels", "stationery", "private"]}
+        printer = {"media-type-supported": ["stationery", "private"]}
+        result = protocol.validate_options(policy.defaults(queue, printer))
+        self.assertEqual(result["media-type"], ["stationery"])
+        result["media-type"].append("private")
+        with self.assertRaises(ValueError):
+            protocol.validate_options(result)
 
     def test_ambiguous_and_unknown_media_are_unavailable(self):
         for value in (["iso_a4_210x297mm"] * 2, ["na_unknown_8.5x11in"], []):

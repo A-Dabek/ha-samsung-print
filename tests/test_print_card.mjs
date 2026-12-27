@@ -121,14 +121,29 @@ test("layout must be applied and the exact result is previewed and printed once"
   await card._submit();
   assert.equal(calls.length, 0);
   await card._applyLayout();
-  assert.equal(bodies[0], source);
-  assert.equal(headers[0]["X-HA-Samsung-Layout"], '["1,3",2,"landscape",100,0]');
+  assert.equal(headers[0]["Content-Type"], "application/octet-stream");
+  assert.equal(headers[0]["X-HA-Samsung-Layout"], undefined);
+  assert.equal(await bodies[0].text(), '["1,3",2,"landscape",100,0]\n' + await source.text());
   await card._showPreview(1);
   assert.equal(await bodies[1].text(), "%PDF-1.7\nlayout");
   await card._submit();
   assert.equal(uploads.length, 1);
   assert.equal(uploads[0][1], bodies[1]);
   assert.equal(calls.length, 3);
+});
+
+test("two copies use an empty range and an empty HTTP 400 is not a range error", async () => {
+  const { card, elements, bodies, status } = await makeCard([
+    { response: new Response(null, { status: 400 }) },
+    { status: 400, body: { message: "Invalid layout" } },
+  ]);
+  elements.get(".copies").value = "2";
+  elements.get(".layout").oninput();
+  await card._applyLayout();
+  assert.match(await bodies[0].text(), /^\["",2,"auto",100,0\]\n%PDF-/);
+  assert.match(status(), /Could not apply print options.*HTTP 400/);
+  await card._applyLayout();
+  assert.match(status(), /ascending page ranges/);
 });
 
 test("failed layout closes the old preview and never silently prints the source", async () => {

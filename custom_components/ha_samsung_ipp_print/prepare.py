@@ -14,10 +14,11 @@ from .const import DOMAIN
 from .prepare_protocol import (
     DOCX_TYPE, JSON_TYPE, validate_options, MAX_DOCUMENT_BYTES, MAX_OPTIONS_BYTES, MAX_PREVIEW_BYTES, OPTIONS_PATH,
     PAGE_COUNT_HEADER, PAGE_HEADER, PDF_TYPE, PNG_SIGNATURE, PNG_TYPE, PREPARE_PATH, PREPARE_PORT,
-    PREVIEW_PATH, TIMEOUT, parse_page, LAYOUT_HEADER, parse_layout,
+    PREVIEW_PATH, TIMEOUT, parse_page, LAYOUT_HEADER, MAX_LAYOUT_BYTES, parse_layout,
 )
 
 OPTIONS_TIMEOUT = 15
+LAYOUT_TYPE = "application/octet-stream"
 
 
 def error(message, status):
@@ -96,18 +97,10 @@ class PrepareView(HomeAssistantView):
         if lock.locked():
             return error("Preparation is busy", 409)
         async with lock:
-            layouts = request.headers.getall(LAYOUT_HEADER, [])
-            layout = None
-            if layouts:
-                try:
-                    if self.preview or len(layouts) != 1:
-                        raise ValueError
-                    layout = layouts[0]
-                    parse_layout(layout)
-                except ValueError:
-                    return error("Invalid layout", 400)
-            request_type = PDF_TYPE if self.preview or layout else DOCX_TYPE
-            if (request.headers.get("Content-Type") != request_type or request.headers.get("Content-Encoding")
+            request_type = request.headers.get("Content-Type")
+            allowed = (PDF_TYPE,) if self.preview else (DOCX_TYPE, LAYOUT_TYPE)
+            if (request_type not in allowed or request.headers.getall(LAYOUT_HEADER, [])
+                    or request.headers.get("Content-Encoding")
                     or request.headers.get("Transfer-Encoding")):
                 return error("Invalid document request", 400)
             page = None
@@ -123,7 +116,9 @@ class PrepareView(HomeAssistantView):
             if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal() or len(lengths[0]) > 10:
                 return error("Invalid document request", 400)
             length = int(lengths[0])
-            if length < 1 or length > MAX_DOCUMENT_BYTES:
+            has_layout = request_type == LAYOUT_TYPE
+            maximum = MAX_DOCUMENT_BYTES + (MAX_LAYOUT_BYTES + 1 if has_layout else 0)
+            if length < 1 or length > maximum:
                 return error("Invalid document size", 413)
             try:
                 async with asyncio.timeout(TIMEOUT):
@@ -134,6 +129,21 @@ class PrepareView(HomeAssistantView):
                             return error("Invalid document size", 400)
                     if len(document) != length:
                         return error("Invalid document size", 400)
+                    layout = None
+                    if has_layout:
+                        # The browser sends one ASCII JSON line followed by the
+                        # exact PDF. Only the private add-on hop uses a header.
+                        try:
+                            end = document.index(b"\n", 0, MAX_LAYOUT_BYTES + 1)
+                            layout = document[:end].decode("ascii")
+                            if not layout.isprintable():
+                                raise ValueError
+                            parse_layout(layout)
+                        except ValueError:
+                            return error("Invalid layout", 400)
+                        del document[:end + 1]
+                        if not 0 < len(document) <= MAX_DOCUMENT_BYTES:
+                            return error("Invalid document size", 413)
                     if state.get("runtime") is not runtime:
                         return error("Printer is not configured", 503)
                     session = async_get_clientsession(request.app["hass"])

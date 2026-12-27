@@ -38,7 +38,9 @@ const POLISH = {
   "Apply options": "Zastosuj opcje", "Reset options": "Przywróć domyślne",
   "Apply options before printing.": "Zastosuj opcje przed drukiem.",
   "Preparing pages…": "Przygotowywanie stron…", "Pages ready.": "Strony gotowe.",
-  "Check the page range and settings (max. 100 output pages, 7 MiB).": "Sprawdź zakres stron i ustawienia (maks. 100 stron po złożeniu, 7 MiB).",
+  "Use ascending page ranges (e.g. 1-3,5) and check the numeric settings.": "Użyj rosnących zakresów stron (np. 1-3,5) i sprawdź ustawienia liczbowe.",
+  "Could not apply print options.": "Nie udało się zastosować opcji wydruku.",
+  "PDF preparation failed. Check the page count, range and add-on log.": "Błąd przygotowania PDF. Sprawdź liczbę stron, zakres i log dodatku.",
   "Document printing": "Drukowanie dokumentów", "Document": "Dokument",
   "No file selected": "Nie wybrano pliku", [FILE_LIMIT_NOTE]: "PDF, DOCX, JPEG lub PNG · maks. 7 MiB",
   "maximum 7 MiB": "maks. 7 MiB", "Print PDF": "Drukuj PDF",
@@ -428,19 +430,30 @@ class SamsungIppPrintCard extends HTMLElement {
     this._refreshControls();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT.prepare);
     try {
+      const body = new Blob([settings, "\n", source], { type: "application/octet-stream" });
       const response = await this._hass.fetchWithAuth(`${ROOT}/prepare`, {
-        method: "POST", body: source, signal: controller.signal, redirect: "error", cache: "no-store",
-        headers: { "Content-Type": PDF_TYPE, "X-HA-Samsung-Layout": settings },
+        method: "POST", body, signal: controller.signal, redirect: "error", cache: "no-store",
+        headers: { "Content-Type": body.type },
       });
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        const invalid = response.status === 400 &&
+          (await response.json().catch(() => null))?.message === "Invalid layout";
+        const note = invalid ? "Use ascending page ranges (e.g. 1-3,5) and check the numeric settings."
+          : response.status === 409 ? "Conversion is busy. Wait a moment and retry."
+          : response.status === 413 ? "maximum 7 MiB"
+          : response.status === 502 ? "PDF preparation failed. Check the page count, range and add-on log."
+          : "Could not apply print options.";
+        if (this._prepareRequest === controller) this._show(note, `HTTP ${response.status}`);
+        return;
+      }
       const pdf = await readBinary(response, PDF_TYPE, MAX_DOCUMENT_BYTES);
       if (!(await pdf.slice(0, 5).text()).startsWith("%PDF-")) throw new Error();
-      controller.signal.throwIfAborted();
+      if (controller.signal.aborted) throw new Error();
       if (this._prepareRequest !== controller || source !== this._basePdf() || settings !== this._settings()) return;
       this._layoutPdf = { source, settings, pdf };
       this._show("Pages ready.");
     } catch {
-      if (this._prepareRequest === controller) this._show("Check the page range and settings (max. 100 output pages, 7 MiB).");
+      if (this._prepareRequest === controller) this._show("Could not apply print options.");
     } finally {
       clearTimeout(timer);
       if (this._prepareRequest === controller) {

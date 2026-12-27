@@ -49,13 +49,14 @@ def validate_options(result):
 
 
 LAYOUT_HEADER = "X-HA-Samsung-Layout"
+MAX_LAYOUT_BYTES = 512
 
 
 def parse_layout(raw, count=None):
     unknown_count = count is None
     if unknown_count:
         count = MAX_PAGES
-    if not isinstance(raw, str) or len(raw) > 512 or not raw.isascii():
+    if not isinstance(raw, str) or len(raw) > MAX_LAYOUT_BYTES or not raw.isascii():
         raise ValueError
     settings = json.loads(raw)
     if not isinstance(settings, list) or len(settings) != 5:

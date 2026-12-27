@@ -28,11 +28,24 @@ RUN printf '%s\n' \
     done \
     && { test -x /usr/lib/cups/filter/gstoraster || test -x /usr/lib/cups/filter/pdftoraster \
         || { printf 'Missing PDF rasterizer: expected gstoraster or pdftoraster\n' >&2; exit 1; }; } \
-    && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d
+    && rm -rf /var/lib/apt/lists/* /usr/sbin/policy-rc.d \
+    && jail=/opt/samsung-docs \
+    && test -x /usr/sbin/chroot \
+    && mkdir -p "$jail/etc" "$jail/dev" "$jail/opt" "$jail/var/cache" "$jail/var/lib" \
+    && touch "$jail/.samsung-root" \
+    && cp -al /usr "$jail/" \
+    && for path in /bin /sbin /lib /lib64 /etc/fonts /etc/libreoffice /etc/ld.so.cache \
+        /etc/localtime /etc/group /etc/passwd /etc/papersize /var/cache/fontconfig /var/lib/libreoffice; do \
+        if test -e "$path"; then cp -al "$path" "$jail$path"; fi; \
+    done \
+    && ln -s /work/null "$jail/dev/null" \
+    && ln -s /work "$jail/tmp"
 
 COPY runtime/ /opt/ha-samsung-print/
 COPY custom_components/ha_samsung_ipp_print/ipp_wire.py custom_components/ha_samsung_ipp_print/prepare_protocol.py custom_components/ha_samsung_ipp_print/LICENSE.ipp-print /opt/ha-samsung-print/
 RUN install -m 0755 /opt/ha-samsung-print/ipp-once /usr/lib/cups/backend/ipp \
+    && cp -al /opt/ha-samsung-print /opt/samsung-docs/opt/ \
     && /usr/bin/python3 -B -c 'import cups' \
-    && /usr/bin/python3 -B /opt/ha-samsung-print/pdf_layout.py
+    && /usr/bin/python3 -B /opt/ha-samsung-print/pdf_layout.py \
+    && /usr/bin/python3 -B /opt/ha-samsung-print/check_worker.py
 ENTRYPOINT ["/usr/bin/python3", "-B", "/opt/ha-samsung-print/addon.py"]

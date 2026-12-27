@@ -51,6 +51,8 @@ The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom
 
 The DOCX feature requires a matching add-on image with the local converter. Select a `.docx`, wait for conversion, then explicitly select **Print PDF**. Input and output are each limited to 7 MiB. Legacy `.doc` and `.docm` are not accepted. Layout can differ from Word when fonts are substituted; PDF printing works without the converter.
 
+At startup, `prepare: isolation=landlock probe=0` or `prepare: isolation=chroot probe=0` indicates that the document worker passed its isolation check. When Landlock is unavailable, the add-on uses a separate filesystem root with an unprivileged user, the same network filter and resource limits. In this mode temporary files use the container's writable layer, outside `/data`; they are removed after the job and stale work is cleared at worker initialization. If neither check succeeds, the preparation listener stays off. The image build tests DOCX conversion, page layout and preview with a synthetic document inside the alternate root.
+
 Baseline single-scan JPEG and non-animated PNG stay in the browser. Progressive JPEG is not accepted. The card fits one image onto a portrait A4 page without cropping, flattens transparency on white, and sends only the resulting PDF when **Print PDF** is selected. Input is limited to 7 MiB, 16 megapixels and 8192 pixels on either side.
 
 **Preview** renders the selected page of exactly the PDF that **Print PDF** would send. It requires the matching add-on and does not create a CUPS job. The preview shows document layout, not the printer's physical margins; previews are limited to documents up to 100 pages and 7 MiB.

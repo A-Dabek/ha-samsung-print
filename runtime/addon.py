@@ -456,8 +456,10 @@ def serve(address, gateway, hostname, fqdn, uri):
                     try:
                         try:
                             import prepare_api
+                            import worker
+                            worker.configure()
                             api = prepare_api.start(address, gateway, lambda: scheduler.media_defaults(uri))
-                        except (ImportError, OSError):
+                        except (ImportError, OSError, KeyError, subprocess.TimeoutExpired):
                             log("Przygotowanie dokumentów jest niedostępne.")
                         while True:
                             wait(POLL)

@@ -1,5 +1,6 @@
 """Local, disposable Office conversion. This module cannot submit a print job."""
 
+from contextlib import contextmanager
 from enum import IntEnum
 import logging
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import pwd
 import re
 import signal
+import shutil
 import stat
 import struct
 import subprocess
@@ -18,6 +20,8 @@ import zlib
 from prepare_protocol import MAX_DOCUMENT_BYTES, MAX_PAGES, MAX_PREVIEW_BYTES, PNG_SIGNATURE
 
 WORKER_TIMEOUT = 35
+JAIL = Path("/opt/samsung-docs")
+_use_jail = False
 WRITER = "/usr/bin/soffice"
 PDFINFO = "/usr/bin/pdfinfo"
 PDFTOPPM = "/usr/bin/pdftoppm"
@@ -67,18 +71,62 @@ def _read_regular(path, maximum):
     return data
 
 
+@contextmanager
+def _workspace():
+    if not _use_jail:
+        with tempfile.TemporaryDirectory(prefix="samsung-doc-", dir="/tmp") as name:
+            yield Path(name)
+        return
+    # The API admits one worker. Never reuse an earlier writable directory.
+    root = JAIL / "work"
+    root.mkdir(mode=0o700)
+    try:
+        (root / "null").touch(mode=0o600)
+        yield root
+    finally:
+        shutil.rmtree(root)
+
+
+def configure(*, jail_only=False):
+    """Run a document-free worker under the actual host's kernel policy."""
+    global _use_jail
+    account = pwd.getpwnam("samsung-docs")
+    if (JAIL / "work").exists():
+        shutil.rmtree(JAIL / "work")
+    for mode in (("chroot",) if jail_only else ("landlock", "chroot")):
+        _use_jail = mode == "chroot"
+        with _workspace() as root:
+            os.chown(root, account.pw_uid, account.pw_gid)
+            code = _run_isolated(root, account, None, "--probe")
+        print(f"prepare: isolation={mode} probe={code}", flush=True)
+        if not code:
+            return
+    raise OSError("No working document sandbox")
+
+
 def _run_isolated(root, account, stop, operation="--docx"):
+    home = Path("/work") if _use_jail else root
     env = {
-        "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(root),
-        "TMPDIR": str(root), "XDG_CACHE_HOME": str(root / "cache"),
-        "XDG_CONFIG_HOME": str(root / "config"), "XDG_RUNTIME_DIR": str(root),
+        "PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8", "HOME": str(home),
+        "TMPDIR": str(home), "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_CONFIG_HOME": str(home / "config"), "XDG_RUNTIME_DIR": str(home),
         "SAL_USE_VCLPLUGIN": "svp",
     }
+    args = [sys.executable, "-B", str(Path(__file__).resolve()), operation]
+    identity = dict(user=account.pw_uid, group=account.pw_gid, extra_groups=[])
+    if _use_jail:
+        # GNU chroot changes root and drops all group/user privileges before
+        # executing Python. No host directory descriptors enter the worker.
+        env["SAMSUNG_ISOLATION"] = "chroot"
+        args = ["/usr/sbin/chroot", f"--userspec={account.pw_uid}:{account.pw_gid}",
+                f"--groups={account.pw_gid}", str(JAIL), *args]
+        identity = {}
+        os.chown(root / "null", account.pw_uid, account.pw_gid)
     proc = subprocess.Popen(
-        [sys.executable, "-B", str(Path(__file__).resolve()), operation],
-        cwd=root, env=env, user=account.pw_uid, group=account.pw_gid, extra_groups=[],
+        args, cwd="/" if _use_jail else root, env=env, **identity,
         start_new_session=True, umask=0o077, stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        stdout=None if operation == "--probe" else subprocess.DEVNULL,
+        stderr=None if operation == "--probe" else subprocess.DEVNULL,
     )
     try:
         deadline = time.monotonic() + WORKER_TIMEOUT
@@ -112,8 +160,7 @@ def _prepare_pdf(document, stop, layout=None):
         raise PreparationError("Document is empty or exceeds the preparation limit")
     try:
         account = pwd.getpwnam("samsung-docs")
-        with tempfile.TemporaryDirectory(prefix="samsung-docx-", dir="/tmp") as name:
-            root = Path(name)
+        with _workspace() as root:
             source = root / ("source.pdf" if layout else "input.docx")
             source.write_bytes(document)
             source.chmod(0o400)
@@ -225,8 +272,7 @@ def render_preview(document: bytes, page: int, *, stop=None) -> tuple[bytes, int
         raise PreparationError("Invalid preview request")
     try:
         account = pwd.getpwnam("samsung-docs")
-        with tempfile.TemporaryDirectory(prefix="samsung-preview-", dir="/tmp") as name:
-            root = Path(name)
+        with _workspace() as root:
             source = root / "input.pdf"
             source.write_bytes(document)
             source.chmod(0o400)
@@ -345,6 +391,15 @@ def _layout_child(root):
 
 
 if __name__ == "__main__":
+    if os.environ.get("SAMSUNG_ISOLATION") == "chroot":
+        os.chdir("/work")
+    if sys.argv[1:] == ["--probe"]:
+        from worker_sandbox import confine
+        try:
+            confine(Path.cwd(), probe=True)
+        except (OSError, ValueError):
+            sys.exit(Failure.CONFINEMENT)
+        sys.exit(0)
     if sys.argv[1:] == ["--layout"]:
         sys.exit(_layout_child(Path.cwd()))
     if sys.argv[1:] == ["--docx"]:

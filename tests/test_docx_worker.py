@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
@@ -32,6 +33,36 @@ class DocumentWorkerTests(unittest.TestCase):
         self.addCleanup(fake_chown.stop)
         fake_account.start()
         fake_chown.start()
+
+    def test_probe_selects_working_sandbox_and_cleans_private_workspace(self):
+        with tempfile.TemporaryDirectory() as jail, patch.object(worker, "JAIL", Path(jail)), \
+                patch.object(worker, "_use_jail", False), patch("builtins.print"), \
+                patch.object(worker, "_run_isolated", side_effect=[2, 0]) as run:
+            worker.configure()
+            self.assertTrue(worker._use_jail)
+            self.assertEqual([call.args[-1] for call in run.call_args_list], ["--probe", "--probe"])
+            root = Path(jail) / "work"
+            self.assertEqual(run.call_args.args[0], root)
+            self.assertFalse(root.exists())
+            with self.assertRaises(worker.PreparationError):
+                run.side_effect = [2]
+                worker.convert_docx(b"private")
+            self.assertFalse(root.exists())
+            run.side_effect = [2, 2]
+            with self.assertRaises(OSError):
+                worker.configure()
+
+    def test_chroot_drops_privileges_before_starting_interpreter(self):
+        with tempfile.TemporaryDirectory() as jail, patch.object(worker, "JAIL", Path(jail)), \
+                patch.object(worker, "_use_jail", True), patch.object(worker.subprocess, "Popen") as start, \
+                patch.object(worker.os, "killpg"), worker._workspace() as root:
+            start.return_value.wait.return_value = 0
+            worker._run_isolated(root, worker.pwd.getpwnam("samsung-docs"), None, "--preview")
+            args = start.call_args.args[0]
+            self.assertEqual(args[:5], ["/usr/sbin/chroot", "--userspec=42:42", "--groups=42", jail, sys.executable])
+            self.assertEqual(start.call_args.kwargs["env"]["HOME"], "/work")
+            self.assertEqual(start.call_args.kwargs["cwd"], "/")
+            self.assertEqual(start.call_args.kwargs["stderr"], subprocess.DEVNULL)
 
     def test_preparation_fails_closed_without_confinement(self):
         with patch.object(worker, "_run_isolated", return_value=2):

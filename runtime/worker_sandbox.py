@@ -109,14 +109,35 @@ def _syscalls(seccomp):
         seccomp.seccomp_release(ctx)
 
 
-def confine(directory):
-    if os.geteuid() == 0:
-        raise OSError("Document worker must not be root")
-    libc = ctypes.CDLL(None, use_errno=True)
-    seccomp = ctypes.CDLL("libseccomp.so.2", use_errno=True)
-    _checked(libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-    _filesystem(libc, directory)
-    _syscalls(seccomp)
+def confine(directory, *, probe=False):
+    stage = "identity"
+    try:
+        if os.geteuid() == 0:
+            raise OSError("Document worker must not be root")
+        stage = "libraries"
+        libc = ctypes.CDLL(None, use_errno=True)
+        seccomp = ctypes.CDLL("libseccomp.so.2", use_errno=True)
+        stage = "no-new-privileges"
+        _checked(libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
+        if os.environ.get("SAMSUNG_ISOLATION") == "chroot":
+            stage = "chroot"
+            if (str(directory) != "/work" or os.stat("/.samsung-root").st_uid != 0
+                    or os.path.exists("/data") or os.path.exists("/proc")):
+                raise OSError("Invalid document root")
+        else:
+            stage = "landlock"
+            _filesystem(libc, directory)
+        stage = "seccomp"
+        _syscalls(seccomp)
+        stage = "limits"
+        _limits()
+    except (OSError, ValueError) as exc:
+        if probe:
+            print(f"prepare: confinement stage={stage} errno={getattr(exc, 'errno', None)}", flush=True)
+        raise
+
+
+def _limits():
     for limit, value in (
         (resource.RLIMIT_AS, 1024**3),
         (resource.RLIMIT_CPU, 25),

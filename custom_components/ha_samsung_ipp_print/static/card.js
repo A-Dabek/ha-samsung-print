@@ -30,6 +30,18 @@ const MESSAGES = {
   unknown: "Print outcome unknown. Check the printer before sending again.",
 };
 const POLISH = {
+  "Choose file": "Wybierz plik",
+  "Unknown job": "Nie znaleziono zadania.",
+  "Job status temporarily unavailable": "Status zadania jest chwilowo niedostępny.",
+  "Printer is not configured": "Drukarka nie jest skonfigurowana.",
+  "Another submission is in progress": "Trwa wysyłanie innego dokumentu.",
+  "Expected a PDF file": "Wymagany jest plik PDF.",
+  "PDF exceeds size limit": "Plik PDF przekracza limit rozmiaru.",
+  "Only one file is allowed": "Możesz wysłać tylko jeden plik.",
+  "Invalid or incomplete upload": "Plik jest nieprawidłowy lub nie został przesłany w całości.",
+  "Print result is unknown": "Wynik drukowania jest nieznany.",
+  "Print request rejected": "Żądanie wydruku zostało odrzucone.",
+  "Cancellation not confirmed": "Nie potwierdzono anulowania.",
   "Print options": "Opcje wydruku", "Pages (empty = all)": "Strony (puste = wszystkie)",
   "Shared sizes": "Wspólne formaty", "Paper types": "Rodzaje papieru", "Sources": "Podajniki",
   "Copies (1–10)": "Kopie (1–10)", "Orientation": "Orientacja",
@@ -150,7 +162,11 @@ class SamsungIppPrintCard extends HTMLElement {
         .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
         input, button { font: inherit; max-width: 100%; }
         input { min-width: 0; color: var(--secondary-text-color); font-size: .85rem; }
-        button { min-height: 42px; padding: 6px 13px; border: 1px solid var(--divider-color); border-radius: 9px; background: var(--secondary-background-color); color: var(--primary-text-color); font-size: .85rem; font-weight: 650; cursor: pointer; }
+        button, .picker { min-height: 42px; padding: 6px 13px; border: 1px solid var(--divider-color); border-radius: 9px; background: var(--secondary-background-color); color: var(--primary-text-color); font-size: .85rem; font-weight: 650; cursor: pointer; }
+        .picker { position: relative; display: grid; place-items: center; }
+        .picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
+        .picker:focus-within { outline: 2px solid currentColor; outline-offset: 3px; }
+        .picker:has(:disabled) { opacity: .5; cursor: not-allowed; }
         button[type=submit] { flex: 1 1 140px; background: #086759; color: #fff; border-color: #086759; }
         button:disabled { opacity: .5; cursor: not-allowed; }
         button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--primary-text-color, #202124); outline-offset: 3px; }
@@ -185,7 +201,10 @@ class SamsungIppPrintCard extends HTMLElement {
           <div class="file-panel">
             <strong class="file-name">No file selected</strong>
             <span class="file-meta">${FILE_LIMIT_NOTE}</span>
-            <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx,${JPEG_TYPE},.jpg,.jpeg,${PNG_TYPE},.png" required>
+            <label class="picker">
+              <span data-text="Choose file"></span>
+              <input id="document" type="file" accept="${PDF_TYPE},.pdf,${DOCX_TYPE},.docx,${JPEG_TYPE},.jpg,.jpeg,${PNG_TYPE},.png" required>
+            </label>
           </div>
           <fieldset class="layout">
             <legend data-text="Print options">Print options</legend>
@@ -309,11 +328,21 @@ class SamsungIppPrintCard extends HTMLElement {
     });
   }
 
-  setConfig() {}
+  setConfig({ language = "pl" } = {}) {
+    this._configuredLanguage = language;
+    this._refreshLanguage();
+  }
 
   set hass(hass) {
     this._hass = hass;
-    const language = hass?.language?.toLowerCase().split("-")[0] === "pl" ? "pl" : "en";
+    this._refreshLanguage();
+  }
+
+  _refreshLanguage() {
+    const preference = this._configuredLanguage === "auto"
+      ? this._hass?.locale?.language ?? this._hass?.language
+      : this._configuredLanguage;
+    const language = /^en(?:-|$)/i.test(preference) ? "en" : "pl";
     if (this._language !== language) {
       this._language = language;
       for (const element of this.shadowRoot.querySelectorAll("[data-text]")) {
@@ -738,7 +767,7 @@ class SamsungIppPrintCard extends HTMLElement {
   _show(...parts) {
     this._statusParts = parts;
     this._setText(this._status, parts.map((part) =>
-      typeof part === "string" ? this._translate(part) : part.detail).join(" "));
+      this._translate(part)).join(" "));
   }
 
   _update(job, expectedId = job.job_id, expectedToken = job.job_token) {
@@ -787,11 +816,11 @@ class SamsungIppPrintCard extends HTMLElement {
     if (response.ok && response.status < 300) return body;
     const userMessage = response.status === 401 ? "Sign in to Home Assistant again."
       : response.status === 403 ? "An administrator account is required to print."
-      : typeof body.message === "string" ? { detail: body.message } : "The integration rejected the request.";
+      : typeof body.message === "string" ? body.message : "The integration rejected the request.";
     const definiteRejection = [400, 401, 403, 409, 413].includes(response.status) &&
       body.job_may_exist === false;
-    throw Object.assign(new Error(typeof userMessage === "string" ? userMessage : userMessage.detail), {
-      safe: definiteRejection, userMessage,
+    throw Object.assign(new Error(userMessage), {
+      safe: definiteRejection,
       status: response.status, jobMayExist: !definiteRejection });
   }
 
@@ -817,11 +846,11 @@ class SamsungIppPrintCard extends HTMLElement {
       if (!error.safe || error.jobMayExist) {
         this._uncertain = true;
         const authFailure = error.status === 401 || error.status === 403;
-        if (authFailure) this._show(MESSAGES.unknown, error.userMessage ?? error.message);
+        if (authFailure) this._show(MESSAGES.unknown, error.message);
         else this._show(MESSAGES.unknown);
         this._releaseDocument();
       } else {
-        this._show(error.userMessage ?? error.message);
+        this._show(error.message);
       }
     } finally {
       this._busy = false;
@@ -852,7 +881,7 @@ class SamsungIppPrintCard extends HTMLElement {
         this._show(MESSAGES.unknown);
       } else {
         this._statusFailures = MAX_STATUS_FAILURES;
-        const message = error.status ? (error.userMessage ?? error.message) : "Cancellation not confirmed.";
+        const message = error.status ? error.message : "Cancellation not confirmed.";
         this._show(message, "Use Check status before sending again.");
       }
     } finally {
@@ -898,7 +927,7 @@ class SamsungIppPrintCard extends HTMLElement {
           this._show(MESSAGES.unknown);
         } else if (error.status === 401 || error.status === 403) {
           this._statusFailures = MAX_STATUS_FAILURES;
-          this._show(error.userMessage ?? error.message);
+          this._show(error.message);
         } else {
           this._statusFailures += 1;
           this._show("Could not check the job status. Do not send the document again.");

@@ -14,7 +14,7 @@ const OTHER_TOKEN = "fedcba9876543210fedcba9876543210";
 const job = (job_id, state, job_token = TOKEN) => ({ job_id, state, job_token });
 const DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-async function makeCard(replies) {
+async function makeCard(replies, config = { language: "auto" }) {
   const elements = new Map();
   const calls = [];
   const headers = [];
@@ -83,7 +83,9 @@ async function makeCard(replies) {
     clearTimeout(id) { timers.delete(id); },
   });
   const card = new Card();
+  card.setConfig(config);
   card.hass = {
+    language: "en",
     async fetchWithAuth(path, options) {
       calls.push([path, options?.method ?? "GET"]);
       headers.push(options?.headers);
@@ -442,6 +444,18 @@ test("status live region is atomic and unchanged hass updates do not rewrite it"
   });
   card.hass = card._hass;
   assert.equal(writes, 0);
+});
+
+test("Polish is the default even for English profiles, including upload errors", async () => {
+  const { card, elements, status } = await makeCard([
+    { status: 413, body: { message: "PDF exceeds size limit", job_may_exist: false } },
+  ], {});
+  assert.equal(elements.get('[data-text="Choose file"]').textContent, "Wybierz plik");
+  assert.equal(elements.get('[data-text="Print options"]').textContent, "Opcje wydruku");
+  await card._submit();
+  assert.equal(status(), "Plik PDF przekracza limit rozmiaru.");
+  card.setConfig({ language: "en" });
+  assert.equal(status(), "PDF exceeds size limit");
 });
 
 test("Polish language shows localized card copy and preserves backend rejection", async () => {

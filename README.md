@@ -47,6 +47,8 @@ Restart Core, then add **HA Samsung IPP Print** under **Settings → Devices & s
 
 The button opens configuration; it does not install the integration. After configuration, add a manual dashboard card with type `custom:ha-samsung-ipp-print-card`. It accepts PDFs up to 7 MiB and tracks jobs temporarily. Test the card against an isolated queue before using a physical printer. For a physical test, send one non-sensitive one-page PDF once and record the paper output separately from the card status. The queue may discard a job before its final state can be read. An unknown outcome is not a failure or a success: check the printer and queue before sending again.
 
+The card defaults to Polish. Set `language: en` in the card configuration for English or `language: auto` to follow the Home Assistant profile (Polish or English).
+
 The IPP code adapted from upstream is attributed in [`LICENSE.ipp-print`](custom_components/ha_samsung_ipp_print/LICENSE.ipp-print). HACS installation uses a custom repository, not a listing in the default catalog. This preview has not been tested on live Home Assistant.
 
 The DOCX feature requires a matching add-on image with the local converter. Select a `.docx`, wait for conversion, then explicitly select **Print PDF**. Input and output are each limited to 7 MiB. Legacy `.doc` and `.docm` are not accepted. Layout can differ from Word when fonts are substituted; PDF printing works without the converter.
